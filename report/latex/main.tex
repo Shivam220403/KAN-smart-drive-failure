@@ -1,0 +1,679 @@
+\documentclass[10pt,a4paper,twocolumn]{article}
+
+\usepackage[top=0.72in,bottom=0.72in,left=0.64in,right=0.64in,columnsep=0.22in]{geometry}
+\usepackage{newtxtext,newtxmath}
+\ifPDFTeX
+  \usepackage[scaled=0.85]{beramono}
+\else
+  \defaultfontfeatures{}
+  \IfFontExistsTF{Nimbus Mono PS}{\setmonofont{Nimbus Mono PS}[Scale=0.85]}{\setmonofont{TeX Gyre Cursor}[Scale=0.85]}
+\fi
+\usepackage{microtype}
+\usepackage{amsmath,bm}
+\usepackage{booktabs,tabularx,array,multirow}
+\usepackage{graphicx}
+\usepackage{caption}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage[hyphens]{url}
+\urlstyle{rm}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\model}[1]{\textrm{#1}}
+
+\captionsetup{font=footnotesize,labelfont=bf,labelsep=colon,skip=3pt}
+\captionsetup[figure]{name=Figure,position=bottom}
+\captionsetup[table]{name=Table,position=top}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\renewcommand{\thesection}{\arabic{section}}
+\renewcommand{\thesubsection}{\Alph{subsection}}
+\renewcommand{\thesubsubsection}{\arabic{subsubsection}}
+
+\titleformat{\section}{\large\bfseries\raggedright\hyphenpenalty=10000\exhyphenpenalty=10000}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries\raggedright\hyphenpenalty=10000\exhyphenpenalty=10000}{\thesubsection.}{0.45em}{}
+\titleformat{\subsubsection}{\normalsize\itshape\raggedright\hyphenpenalty=10000\exhyphenpenalty=10000}{\thesubsubsection)}{0.4em}{}
+
+\titlespacing*{\section}{0pt}{9pt plus 2pt minus 2pt}{3.5pt plus 1pt}
+\titlespacing*{\subsection}{0pt}{7pt plus 1pt minus 1pt}{2.5pt plus 1pt}
+\titlespacing*{\subsubsection}{0pt}{5pt plus 1pt minus 1pt}{2pt plus 1pt}
+
+\patchcmd{\thebibliography}{\section*{\refname}}{\section{\refname}}{}{}
+
+\emergencystretch=2.2em
+\raggedbottom
+
+\begin{document}
+
+\twocolumn[
+\begin{@twocolumnfalse}
+\begin{center}
+{\LARGE\bfseries Compact Kolmogorov-Arnold Networks for Linux Storage Drive Failure Prediction on S.M.A.R.T. Telemetry\par}
+\vspace{8pt}
+{\normalsize
+\textbf{[Student Full Name]}\\
+School of Computing, DIT University, Dehradun, Uttarakhand, India\\
+\texttt{[student.email@dituniversity.edu.in]}
+}
+\end{center}
+\vspace{6pt}
+\end{@twocolumnfalse}
+]
+
+\noindent\textbf{Abstract---}Unexpected hard drive failures in Linux storage servers trigger RAID rebuild storms and data loss. Default Linux \textit{smartd} rules check normalized Self-Monitoring, Analysis, and Reporting Technology (S.M.A.R.T.) counters against static thresholds, whereas tree ensembles and multi-layer perceptrons (MLPs) trade off size, speed, and transparency. Using a $10{:}1$ drive cohort from Backblaze Q1~2024 (876{,}163 snapshots, 10{,}758 drives, 978 failed) and a March~2024 temporal holdout, we benchmark B-Spline, Chebyshev, and Gaussian-RBF Kolmogorov-Arnold Networks (KANs) against raw-counter heuristics, trees, and MLPs. Across three random drive-level splits, \model{BSplineKAN} leads mean Precision-Recall Area Under the Curve (PR-AUC, 0.332), while compact KANs match tuned \model{XGBoost}, \model{RandomForest}, MLPs, and a critical-sector log-sum rule at exact 1.0\% False Alarm Rate (FAR) within overlapping intervals. On March holdout, \model{BSplineKAN} (52.7\%) and \model{ChebyKAN} (52.4\%) achieve higher oracle 1\%-FAR point estimates than the log-sum rule (45.8\%). Exported to pure NumPy (10.3--14.6~KB, 112--385~$\mu$s median latency) with a Linux smartctl command-line scorer, KANs provide inspectable edge curves. Caveats: single-quarter scope, overlapping splits, and 12--19\% full-fleet precision at 1\% FAR.
+
+\vspace{3pt}
+{\raggedright\noindent\textbf{Keywords:} Storage reliability, S.M.A.R.T. telemetry, Kolmogorov-Arnold networks, Linux monitoring, interpretable machine learning, datacenter failure prediction.\par}
+
+\section{Introduction}\label{sec:intro}
+Large-scale cloud infrastructure and enterprise Linux storage servers rely on hundreds of thousands of hard disk drives (HDDs) and solid-state drives (SSDs) running under continuous I/O workloads. Field studies at Google [1] and Carnegie Mellon University [2] showed that storage drives are the most frequently replaced datacenter component, with Schroeder and Gibson [2] reporting real-world Annualized Failure Rates (AFR) 2--10$\times$ higher than datasheet Mean Time To Failure (MTTF) specifications. On Linux hosts, \textit{smartmontools} (\textit{smartctl} and \textit{smartd}) [3] polls Self-Monitoring, Analysis, and Reporting Technology (S.M.A.R.T.; individual attribute IDs denoted SMART~$N$) counters from the kernel block layer.
+
+Real Linux \textit{smartd} compares vendor-normalized attributes against firmware threshold tables and flags imminent failure when a normalized score drops below its threshold; Pinheiro et al.\ [1] found that over half of failed drives in Google's fleet never tripped such manufacturer thresholds. Conversely, simple raw-counter rules (alerting whenever SMART~5, 197, or 198 $> 0$) detect 72.2\% of failing drives on our cohort but suffer a 4.32\% drive-level False Alarm Rate (FAR), exceeding our $\mathrm{FAR} \le 1.0\%$ design target (adopted as a strict-SLA operating point, consistent with [4], [5], [12]) and triggering excessive false replacements. Prior machine learning (ML) pipelines apply Random Forests (RF), Gradient Boosted Decision Trees (GBDTs), and Recurrent Neural Networks (RNNs) to S.M.A.R.T. logs [4], [5]. While tree ensembles excel on tabular benchmarks [6], large forests occupy megabytes of memory, and standard MLPs and RNNs act as opaque black boxes.
+
+To separate operational objectives cleanly, we evaluate two operating regimes: (i)~\emph{strict-SLA early warning} targeting $\mathrm{FAR} \le 1.0\%$ (reported at both pooled Train+Validation thresholds and exact 1.0\% test FAR), and (ii)~\emph{balanced detection} calibrated to maximum validation snapshot $F_1$. We evaluate three compact Kolmogorov-Arnold Network (KAN) basis families [7]---\model{BSplineKAN}, \model{ChebyKAN}, and \model{FastKAN}---addressing three research questions: \textbf{RQ1:} How do compact KANs compare against raw-counter heuristics, regularized trees, and MLPs across repeated drive-level splits and a causal temporal holdout? \textbf{RQ2:} What serialized footprint (KB) and single-thread CPU latency ($\mu$s) trade-offs arise under uniform batch-1 profiling and a live \texttt{smartctl -A -j} Linux scorer? \textbf{RQ3:} How do Platt-calibrated 1D partial-dependence profiles and direct first-layer KAN edge functions $\phi_{q,p}(z)$ compare with \model{XGBoost} and MLP profiles?
+
+This work is a reproducible empirical study providing: (1)~a drive-grouped Backblaze Q1~2024 benchmark with matched $[-3, 3]$ preprocessing and KAN basis domains, (2)~3-split and March temporal holdout evaluation with full-fleet Bayes precision conversion and bootstrap confidence intervals, (3)~uniform single-thread pure-NumPy latency profiling plus a tested \texttt{smartctl -A -j} CLI scorer, and (4)~calibrated 1D partial-dependence and direct KAN edge visualizations. Section~\ref{sec:lit} surveys 22 prior studies; Section~\ref{sec:method} details methodology, equations, and evaluation protocol; Section~\ref{sec:results} presents results, ablations, prior-work comparison, and limitations; Section~\ref{sec:conclusion} concludes with future work.
+
+\textbf{In plain words.} Every modern disk drive tracks internal health counters called S.M.A.R.T. (such as how many damaged sectors it has had to remap). When we evaluate a predictor, \emph{Failure Detection Rate (FDR)} is the share of failing drives caught before they die, while \emph{False Alarm Rate (FAR)} is the share of healthy drives wrongly flagged for replacement. A \emph{Kolmogorov-Arnold Network (KAN)} is a small neural network that learns one smooth curve for each input counter instead of mixing all inputs behind opaque matrix layers, making its decisions easier to inspect. Table~\ref{tab:key_terms} summarizes the key terms used throughout this paper.
+
+\begin{table}[!t]
+\centering
+\caption{Key terms in plain words.}
+\label{tab:key_terms}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\columnwidth}{@{}l Y@{}}
+\toprule
+\textbf{Term} & \textbf{Plain-English Meaning} \\
+\midrule
+SMART & Internal health counters a drive records (e.g., bad sectors, hours, temperature). \\
+FDR & Share of failing drives caught in time (higher is better). \\
+FAR & Share of healthy drives wrongly flagged (lower is better). \\
+SLA & Operational design target on false alarms; here, $\mathrm{FAR} \le 1.0\%$. \\
+PR-AUC & Summary of precision vs.\ recall across all thresholds; suited to rare failures. \\
+KAN & Small neural net that learns one smooth 1D curve per input edge. \\
+Fleet precision & Expected share of real-world alerts that are true failures after adjusting for $10{:}1$ sampling. \\
+Oracle threshold & Cutoff picked on the test ROC curve to hit exactly 1.0\% FAR (upper bound, not deployable). \\
+\bottomrule
+\end{tabularx}
+\par\vspace{2pt}\noindent{\scriptsize\textit{Acronyms: FAR: False Alarm Rate; FDR: Failure Detection Rate; KAN: Kolmogorov-Arnold Network; PR-AUC: Precision-Recall Area Under the Curve; ROC: Receiver Operating Characteristic; SLA: Service-Level Agreement; SMART: Self-Monitoring, Analysis, and Reporting Technology.}\par}
+\end{table}
+
+\section{Literature}\label{sec:lit}
+Prior research spans datacenter reliability studies, classical and sequential ML failure predictors, and KAN architectures. Table~\ref{tab:lit_summary} summarizes datasets, methods, preprocessing, and reported outcomes in numeric citation order; because studies differ in fleets, horizons, and metrics, outcomes are not directly comparable. Table~\ref{tab:lit_scope} maps the methodological scope of each retained study against five explicit, binary/categorical criteria.
+
+\begin{table*}[!t]
+\centering
+\caption{Literature summary in citation order: datasets, methods, preprocessing, and reported findings (not a common leaderboard).}
+\label{tab:lit_summary}
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabularx}{\textwidth}{@{}c L{2.4cm} L{3.1cm} L{2.4cm} L{2.8cm} Y@{}}
+\toprule
+\textbf{Ref.} & \textbf{Dataset (Access)} & \textbf{Summary} & \textbf{Algorithm} & \textbf{Preprocessing} & \textbf{Reported Outcome} \\
+\midrule
+{[1]} & Google Fleet (Private) & Analyzed $>$100k drives; showed static SMART thresholds miss $>$50\% of failures. & Statistical correlation & Raw SMART counter filtering & $>$50\% of failed drives showed zero prior firmware threshold alerts. \\
+{[2]} & Enterprise/HPC (Private) & Showed field AFR exceeds datasheet MTTF by 2--10$\times$. & Weibull / hazard curves & Replacement log cleaning & Empirical early-life and wear-out failure hazards. \\
+{[3]} & Linux Block Dev.\ (Open) & Introduced \textit{smartmontools} (\textit{smartctl}/\textit{smartd}) for Linux hosts. & Static thresholds & Kernel ATA/SCSI polling & Standard open-source Linux S.M.A.R.T. monitoring daemon. \\
+{[4]} & Data-center fleet, 380k drives, 64 sites (Private) & Combined S.M.A.R.T., I/O performance, and rack location. & CNN-LSTM + spatial & Temporal + perf.\ fusion & Higher FDR and lower FAR than SMART-only models. \\
+{[5]} & Backblaze + Alibaba (Public) & Standardized serial splitting and online stream mining. & StreamDFP (Online GBDT) & Buffer exclusion, serial split & Adaptive FDR under multi-quarter concept drift. \\
+{[6]} & 45 Tabular Bench.\ (Public) & Analyzed why GBDTs beat MLPs on irregular tabular functions. & GBDTs vs.\ MLPs/ResNets & Quantile/Standard scaling & Trees outperform MLPs on medium-sized tabular benchmarks. \\
+{[7]} & PDEs \& Science (Public) & Replaced fixed node activations with learnable 1D B-splines. & B-Spline KAN & Grid range $[-1, 1]$ & Compact accuracy with inspectable univariate edge curves. \\
+{[8]} & Quantum Logs (Private) & Framed drive failure as rare-event Multiple-Instance Learning. & mi-NB, SVM, Rank-Sum & Non-parametric rank norm. & Outperformed static rules at low FAR on 369 drives. \\
+{[9]} & Baidu 23k Drives (Private) & Applied neural nets and SVMs to production datacenter logs. & BP-NN, Improved SVM & Min-Max, backward window & FDR up to 95\% (BP-NN); FAR 0.03\% (SVM). \\
+{[10]} & Google SSDs 6-Yr (Private) & Showed RBER and UBER are weak standalone SSD predictors. & Field statistical analysis & RBER/UBER normalization & Uncorrectable block errors dominate raw bit errors. \\
+{[11]} & Microsoft 500k+ SSDs (Private) & Analyzed what, when, and why cloud SSDs fail in production. & Signature \& causal trees & Wear + error log alignment & Precision 87\%, Recall 71\% within $<$\,30 days. \\
+{[12]} & IBM Enterprise (Private) & Predicted disk replacement 10--15 days ahead on $>$30k drives. & RGF, Logistic Regression & $k$-means downsample, changepoints & High replacement precision on enterprise HDD fleets. \\
+{[13]} & Multi-Brand Ent.\ (Private) & Modeled gradual drive health degradation over sequences. & RNN (health degree) & Sequence padding, Z-score & Improved gradual health assessment over static rules. \\
+{[14]} & Tabular Bench.\ (Public) & Introduced scalable regularized gradient-boosted trees. & XGBoost (GBDT) & Sparsity-aware split finding & Strong tabular classification speed and accuracy. \\
+{[15]} & Backblaze + NetApp (Mixed) & Predicted latent sector errors to adapt disk scrubbing. & RF, CART, Neural Nets & Feature selection, undersampling & Reduced data-loss exposure window. \\
+{[16]} & Microsoft Azure (Private) & Predicted cloud disk errors to improve VM availability. & Cost-sensitive GBDT & Median imputation, weights & High FDR under severe production class imbalance. \\
+{[17]} & Google 30k SSDs (Private) & Studied infant mortality vs.\ wear-out in production SSDs. & RF, XGBoost, Mahalanobis & Workload + SMART fusion & Multivariate ML beats single-attribute cutoffs. \\
+{[18]} & Symbolic Science (Public) & Added multiplication nodes and visual/symbolic pruning. & KAN 2.0 (MultKAN) & L1 + entropy pruning & Extracted interpretable physical laws from data. \\
+{[19]} & Function Approx.\ (Public) & Replaced B-splines with orthogonal Chebyshev polynomials. & ChebyKAN & $\tanh(x)$ domain mapping & Faster convergence with compact parameter budgets. \\
+{[20]} & Vision \& Tabular (Public) & Approximated 3rd-order B-splines with Gaussian RBFs. & FastKAN (Gaussian RBF) & LayerNorm + uniform RBF & 3--5$\times$ faster forward pass than B-spline KAN. \\
+{[21]} & Tabular Bench.\ (Public) & Systematic tabular KAN benchmark across classification. & KAN vs.\ MLP & Standard scaling & Competitive tabular accuracy with runtime trade-offs. \\
+{[22]} & Hetero.\ Tabular (Public) & Adapted KANs with transfer learning for tabular data. & TabKAN & Modular num./cat.\ embed. & Competitive with deep tabular and Transformer baselines. \\
+\bottomrule
+\end{tabularx}
+\par\vspace{2pt}\noindent{\scriptsize\textit{Acronyms: AFR: Annualized Failure Rate; ATA: AT Attachment; BP-NN: Backpropagation Neural Network; CART: Classification and Regression Trees; CNN: Convolutional Neural Network; FAR: False Alarm Rate; FDR: Failure Detection Rate; GBDT: Gradient Boosted Decision Tree; HDD: Hard Disk Drive; HPC: High-Performance Computing; KAN: Kolmogorov-Arnold Network; LSTM: Long Short-Term Memory; MIL: Multiple-Instance Learning; MLP: Multi-Layer Perceptron; MTTF: Mean Time To Failure; NB: Naive Bayes; PDE: Partial Differential Equation; RBER: Raw Bit Error Rate; RBF: Radial Basis Function; RF: Random Forest; RGF: Regularized Greedy Forest; RNN: Recurrent Neural Network; SCSI: Small Computer System Interface; S.M.A.R.T.: Self-Monitoring, Analysis, and Reporting Technology; SSD: Solid-State Drive; SVM: Support Vector Machine; UBER: Uncorrectable Bit Error Rate.}\par}
+\end{table*}
+
+\begin{table*}[!t]
+\centering
+\caption{Methodological scope matrix. Criteria: \textit{Public} = evaluates on public dataset; \textit{Multi.\ ML} = multivariate ML predictor; \textit{Velocity} = explicit temporal deltas/sequences; \textit{CLI/Daemon} = implements or integrates OS monitoring tool/CLI; \textit{1D Edges} = learnable 1D univariate edge functions.}
+\label{tab:lit_scope}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}L{3.3cm} c Y c c c c c@{}}
+\toprule
+\textbf{Study} & \textbf{Year} & \textbf{Domain} & \textbf{Public} & \textbf{Multi.\ ML} & \textbf{Velocity} & \textbf{CLI/Daemon} & \textbf{1D Edges} \\
+\midrule
+Pinheiro et al.\ [1] & 2007 & Google HDD reliability study & No & No & No & No & No \\
+Schroeder \& Gibson [2] & 2007 & Enterprise disk MTTF/AFR & No & No & No & No & No \\
+Allen [3] & 2004 & Linux \textit{smartmontools} daemon & Yes & No & No & Yes & No \\
+Lu et al.\ [4] & 2020 & SMART + perf./spatial prediction & No & Yes & Yes & No & No \\
+Han et al.\ [5] & 2023 & Online stream disk prediction & Yes & Yes & Yes & No & No \\
+Grinsztajn et al.\ [6] & 2022 & Trees vs.\ DL on tabular data & Yes & Yes & No & No & No \\
+Liu et al.\ [7], [18] & 2024/25 & B-Spline KAN \& KAN 2.0 & Yes & Yes & No & No & Yes \\
+Murray et al.\ [8] & 2005 & Rare-event drive MIL & No & Yes & No & No & No \\
+Zhu et al.\ [9] & 2013 & Baidu HDD failure prediction & No & Yes & Yes & No & No \\
+Schroeder et al.\ [10] & 2016 & Google flash/SSD reliability & No & No & No & No & No \\
+Narayanan et al.\ [11] & 2016 & Microsoft SSD failure signatures & No & Yes & No & No & No \\
+Botezatu et al.\ [12] & 2016 & IBM enterprise disk replacement & No & Yes & Yes & No & No \\
+Xu et al.\ [13] & 2016 & Multi-brand RNN health index & No & Yes & Yes & No & No \\
+Chen \& Guestrin [14] & 2016 & Scalable GBDT (XGBoost) & Yes & Yes & No & No & No \\
+Mahdisoltani et al.\ [15] & 2017 & Proactive sector error prediction & Partial & Yes & No & No & No \\
+Xu et al.\ [16] & 2018 & Azure cloud disk prediction & No & Yes & No & No & No \\
+Alter et al.\ [17] & 2019 & Enterprise SSD ML prediction & No & Yes & Yes & No & No \\
+Sidharth et al.\ [19] & 2024 & Chebyshev polynomial KAN & Yes & Yes & No & No & Yes \\
+Li [20] & 2024 & Gaussian-RBF FastKAN & Yes & Yes & No & No & Yes \\
+Poeta et al.\ [21] & 2024 & Tabular KAN benchmarking & Yes & Yes & No & No & Yes \\
+Eslamian et al.\ [22] & 2025 & Tabular KAN embeddings & Yes & Yes & No & No & Yes \\
+This study & 2026 & Backblaze S.M.A.R.T.\ + KANs & Yes & Yes & Yes & Prototype & Yes \\
+\bottomrule
+\end{tabularx}
+\par\vspace{2pt}\noindent{\scriptsize\textit{Acronyms: CLI: Command-Line Interface; DL: Deep Learning; HDD: Hard Disk Drive; KAN: Kolmogorov-Arnold Network; MIL: Multiple-Instance Learning; ML: Machine Learning; MTTF: Mean Time To Failure; RBF: Radial Basis Function; RNN: Recurrent Neural Network; S.M.A.R.T.: Self-Monitoring, Analysis, and Reporting Technology; SSD: Solid-State Drive.}\par}
+\end{table*}
+
+\subsection{Datacenter Field Studies and Linux Monitoring}
+Pinheiro et al.\ [1] analyzed over 100{,}000 Google drives and demonstrated that manufacturer S.M.A.R.T. thresholds miss more than half of failing disks. Schroeder and Gibson [2] showed on enterprise and HPC fleets that field AFR exceeds datasheet MTTF by 2--10$\times$ with non-constant early-life and wear-out hazards. Allen [3] introduced Linux \textit{smartmontools} (\textit{smartctl}/\textit{smartd}), which remains threshold-driven by default. SSD reliability studies [10], [11] likewise confirmed that univariate bit-error counters cannot reliably predict imminent failure.
+
+\subsection{Classical Ensembles and Sequential Predictors}
+Murray et al.\ [8] and Zhu et al.\ [9] introduced rare-event multiple-instance learning, SVMs, and backpropagation neural networks for drive logs. Botezatu et al.\ [12] demonstrated proactive replacement 10--15 days ahead on proprietary IBM enterprise drives using Regularized Greedy Forests (RGF) and changepoints, while Xu et al.\ [13] modeled gradual multi-brand drive health with RNNs. Subsequent studies applied XGBoost [14], Random Forests [15]--[17], CNN-LSTMs with spatial/I/O context [4], and online stream mining (StreamDFP) [5], which formalized serial-number splitting and buffer exclusion on Backblaze data. While GBDTs remain strong tabular baselines [6], tree ensembles produce piecewise-constant decision surfaces and deep sequence models require heavy state buffering.
+
+\subsection{Kolmogorov-Arnold Networks on Tabular Data}
+Liu et al.\ [7], [18] introduced B-Spline KANs with L1 sparsity pruning and visual edge inspection. To remove Cox-de Boor recursion overhead, Sidharth et al.\ [19] proposed orthogonal Chebyshev-KANs (\model{ChebyKAN}), and Li [20] approximated third-order B-splines via Gaussian Radial Basis Functions (\model{FastKAN}). Poeta et al.\ [21] and Eslamian et al.\ [22] benchmarked KANs on general tabular datasets. To the best of our knowledge, no prior study has evaluated KAN basis variants on heavy-tailed S.M.A.R.T. telemetry under repeated drive splits, causal temporal holdout, full-fleet precision conversion, and a single-thread Linux \texttt{smartctl} prototype.
+
+\section{Proposed Methodology}\label{sec:method}
+Figure~\ref{fig:workflow} illustrates the end-to-end experimental pipeline from Backblaze archive ingestion to leak-free evaluation, uniform single-thread profiling, and curve inspection.
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[
+    node distance=0.38cm and 0.38cm,
+    box/.style={draw=black!75, rounded corners=3pt, fill=blue!4, align=center, font=\scriptsize, inner sep=3.5pt, minimum height=0.98cm},
+    prep/.style={draw=orange!70!black, rounded corners=3pt, fill=orange!6, align=center, font=\scriptsize, inner sep=3.5pt, minimum height=0.98cm},
+    kan/.style={draw=red!70!black, rounded corners=3pt, fill=red!6, align=center, font=\scriptsize, inner sep=3.5pt, minimum height=0.98cm},
+    base/.style={draw=black!65, rounded corners=3pt, fill=gray!8, align=center, font=\scriptsize, inner sep=3.5pt, minimum height=0.98cm},
+    eval/.style={draw=green!50!black, rounded corners=3pt, fill=green!6, align=center, font=\scriptsize, inner sep=3.5pt, minimum height=0.98cm},
+    arr/.style={-{Stealth[length=1.8mm]}, semithick, draw=black!75}
+]
+\node[box, text width=2.85cm] (raw) {\textbf{Backblaze Q1 2024}\\25.19M drive-days\\291{,}331 drives (978 failed)};
+\node[box, text width=3.1cm, right=of raw] (cohort) {\textbf{$10{:}1$ Cohort \& Sensors}\\10{,}758 drives (978 failed)\\14 universal SMART raw cols};
+\node[prep, text width=3.2cm, right=of cohort] (feat) {\textbf{Velocity \& Windowing}\\7-day rolling $\Delta_7$ + mean temp\\14d positive, 15--30d dropped};
+\node[prep, text width=3.5cm, right=of feat] (logz) {\textbf{Aligned Log-Z \& Splits}\\$\text{sign}(x)\ln(1+|x|)$, $[-3, 3]$ clip\\3 drive splits + Mar.\ holdout};
+
+\node[base, text width=4.4cm, below=0.55cm of cohort, xshift=0.3cm] (baseb) {\textbf{Baseline Branch}\\RawRule-Binary/Sum, LogReg, RF-Small,\\RandomForest, Tuned XGBoost, MLPs};
+\node[kan, text width=4.6cm, right=0.55cm of baseb] (kanb) {\textbf{Proposed KAN Branch}\\BSplineKAN, ChebyKAN, FastKAN\\Val-selected Focal ($\gamma=2$) + L1 penalty};
+\node[eval, text width=4.2cm, below=0.55cm of baseb, xshift=2.6cm] (evalb) {\textbf{Evaluation \& Linux Scorer}\\PR-AUC, Exact-1\% FAR FDR, Fleet Prec.,\\1-thread p50/p95 $\mu$s, PDP + $\phi(z)$, \textit{smartctl} CLI};
+
+\draw[arr] (raw) -- (cohort);
+\draw[arr] (cohort) -- (feat);
+\draw[arr] (feat) -- (logz);
+\draw[arr] (logz.south) |- ([yshift=0.22cm]kanb.north) -- (kanb.north);
+\draw[arr] (logz.south) |- ([yshift=0.22cm]baseb.north) -- (baseb.north);
+\draw[arr] (baseb.south) |- (evalb.west);
+\draw[arr] (kanb.south) |- (evalb.east);
+\end{tikzpicture}
+\caption{End-to-end experimental workflow. All preprocessing, hyperparameter tuning, and operating thresholds are calibrated without test-set access.}
+\label{fig:workflow}
+\end{figure*}
+
+\subsection{Dataset Description}\label{sec:dataset}
+We use the public Backblaze Q1~2024 Drive Stats archive [23], covering 91 daily CSV files (25{,}189{,}213 drive-days across 291{,}331 unique drives and 978 failures; true quarterly fleet drive prevalence $\pi_{\text{fleet}} = 978 / 291{,}331 = 0.336\%$). To keep multi-split CPU benchmarking tractable across all drive models, we stream the compressed archive without full extraction and build a deterministic $10{:}1$ healthy-to-failed drive cohort (seed~42) retaining all 978 failed drives and 9{,}780 healthy drives (10{,}758 total; exact serial list archived in \texttt{cohort\_\allowbreak serials.csv}, SHA-256 prefix \texttt{c765389a\allowbreak a5572455}). Because $10{:}1$ downsampling inflates cohort snapshot prevalence to 1.49\% relative to the full fleet, we explicitly convert cohort metrics to full-fleet precision via Bayes' rule in Section~\ref{sec:metrics}. We select 14 universal raw attributes with $\ge 96.89\%$ coverage: SMART~1, 3, 4, 5, 7, 9, 10, 12, 192, 193, 194, 197, 198, and 199.
+
+\subsection{Preprocessing Techniques}\label{sec:prep}
+\textbf{Pre-failure labeling and buffer exclusion.} Following [5], [12], daily snapshots on failing drives within $[T_{\text{fail}} - 14\text{ days}, T_{\text{fail}}]$ receive $y = 1$. Snapshots in $(T_{\text{fail}} - 30\text{ d}, T_{\text{fail}} - 15\text{ d}]$ are dropped as an ambiguous transition buffer; earlier snapshots ($> 30$~d before failure) and all healthy-drive rows receive $y = 0$.
+
+\textbf{Stateful 7-day velocity features.} Emulating a lightweight ring buffer, we compute 7-day rolling deltas ($\Delta_7$) for SMART~1, 5, 7, 197, and 198 (zero-filled during a drive's first 7 observed days where a 7-day lag is unavailable) and the 7-day rolling mean of SMART~194 (computed with \texttt{min\_\allowbreak periods=1}), yielding $d = 20$ features.
+
+\textbf{Imputation and grid-aligned compression.} Rare missing values ($< 3.2\%$) are median-imputed strictly on each training split. Because raw counters such as SMART~1 and SMART~7 span $0$ to $10^8+$, we apply signed logarithmic compression:
+\begin{equation}
+x_{\log} = \operatorname{sign}(x)\ln(1 + |x|),
+\label{eq:log1p}
+\end{equation}
+followed by train-only \texttt{StandardScaler} and $[-3.0, 3.0]$ clipping. Crucially, both B-spline knot intervals and Gaussian RBF centers are defined over the exact same $[-3.0, 3.0]$ domain, eliminating out-of-grid extrapolation.
+
+\textbf{Repeated random drive splits and causal temporal holdout.} We run two complementary validation protocols (Figure~\ref{fig:pipeline_compact}): (1)~three random stratified 70/15/15 \texttt{serial\_\allowbreak number} splits (seeds~42, 123, and 2026; each split is drive-disjoint internally, though test sets overlap across the three seeds), and (2)~a causal temporal holdout training on Jan~1--Feb~14 (using only failures observed by Feb~14), validating on Feb~15--29, and testing on March~1--31 (273 unseen March failures); this March split is temporal rather than drive-disjoint because surviving test drives appear in Jan--Feb training as healthy rows.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+    sbox/.style={draw=black!75, rounded corners=2pt, fill=gray!5, align=center, font=\scriptsize, text width=7.2cm, inner sep=3.5pt},
+    sarr/.style={-{Stealth[length=1.6mm]}, semithick}
+]
+\node[sbox] (s1) {\textbf{Protocol A (3 Random Drive-Level Splits):} 10{,}758 drives split 70/15/15 by \textit{serial\_number} (Train 7{,}530 / Val 1{,}614 / Test 1{,}614; 0 overlap within each split)};
+\node[sbox, below=0.28cm of s1] (s2) {\textbf{Protocol B (Causal March Holdout, temporal, not drive-disjoint):} Train Jan 1--Feb 14, Val Feb 15--29, Test Mar 1--31 (273 unseen March failures)};
+\node[sbox, below=0.28cm of s2] (s3) {Train-only Log-Z ($[-3,3]$) $\rightarrow$ Val-selected loss/tuning $\rightarrow$ Pooled Train+Val 1\% FAR \& Val Max-$F_1$ thresholds $\rightarrow$ Test scoring};
+\draw[sarr] (s1) -- (s2);
+\draw[sarr] (s2) -- (s3);
+\end{tikzpicture}
+\caption{Leak-free evaluation protocols combining three repeated drive-level splits and a causal March temporal holdout.}
+\label{fig:pipeline_compact}
+\end{figure}
+
+\subsection{Model Discussion}\label{sec:models}
+\textit{1) Baselines:} Because Backblaze CSVs omit per-model ATA firmware failure threshold tables used by real \textit{smartd}, we benchmark two transparent raw-counter heuristics restricted strictly to SMART~5, 197, and 198: \model{RawRule-Binary} alerts whenever any of the three counters $> 0$, while \model{RawRule-Sum} computes the ranking score
+\begin{equation}
+s_{\text{sum}}(\bm{x}) = \sum_{c \in \{5, 197, 198\}} \ln(1 + x_c).
+\label{eq:rawrule_sum}
+\end{equation}
+Its bounded score $1 - \exp(-s_{\text{sum}}(\bm{x}))$ is strictly increasing in $s_{\text{sum}}(\bm{x})$, so it ranks drives identically and is thresholded the same way as ML models. Classical and neural baselines include \model{LogReg}, \model{RF-Small}, \model{RandomForest}, validation-tuned \model{XGBoost} [14], \model{MLP-Matched}, and \model{MLP-Large}; Table~\ref{tab:baseline_settings} summarizes all baseline configurations.
+
+\begin{table}[!t]
+\centering
+\caption{Baseline settings used across all splits and temporal holdout.}
+\label{tab:baseline_settings}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\columnwidth}{@{}l Y@{}}
+\toprule
+\textbf{Model} & \textbf{Configuration / Hyperparameters} \\
+\midrule
+RawRule-Binary & Alert if SMART~5, 197, or $198 > 0$; 0~params. \\
+RawRule-Sum & Ranking score \eqref{eq:rawrule_sum} over SMART~5, 197, 198; 0~params. \\
+LogReg & L2 penalty, \texttt{class\_weight="balanced"}, \texttt{max\_iter=1000}; 21~params. \\
+RF-Small & 20 trees, max depth 8, min leaf 15, balanced subsample; timed at \texttt{n\_jobs=1}. \\
+RandomForest & 200 trees, max depth 12, min leaf 15, balanced subsample; timed at \texttt{n\_jobs=1}. \\
+XGBoost & Histogram GBDT, 250 trees, early stop 25 on Val PR-AUC; 4-candidate grid over depth, \texttt{min\_child\_weight}, $\lambda$, lr, and \texttt{scale\_pos\_weight} tuned on Val $\text{PR-AUC} + 0.25\,\text{AUROC}$ (selected: depth 4, \texttt{min\_child\_weight=25}, $\lambda = 10$, \texttt{scale\_pos\_weight=12}, subsample 0.8, colsample 0.8, lr 0.04); timed at \texttt{n\_jobs=1}. \\
+MLP-Matched & 64--32, LayerNorm, SiLU, dropout 0.1; 3{,}649~params. \\
+MLP-Large & 128--64--32, LayerNorm, SiLU, dropout 0.1; 13{,}505~params. \\
+\bottomrule
+\end{tabularx}
+\par\vspace{2pt}\noindent{\scriptsize\textit{Acronyms: GBDT: Gradient Boosted Decision Tree; MLP: Multi-Layer Perceptron; PR-AUC: Precision-Recall Area Under the Curve; RF: Random Forest; SiLU: Sigmoid Linear Unit; SMART: Self-Monitoring, Analysis, and Reporting Technology.}\par}
+\end{table}
+
+\textit{2) B-Spline KAN (BSplineKAN) [7], [18], [24]:} Each edge $(p, q)$ in a 2-layer $20 \to 16 \to 1$ network learns a residual SiLU plus a cubic ($k=3$) B-spline over $G=6$ intervals on $[-3.0, 3.0]$ (3{,}728~params):
+\begin{equation}
+\phi_{q,p}(x_p) = w_b \operatorname{SiLU}(x_p) + w_s \sum_{i=1}^{G+k} c_{q,p,i}\, B_{i,k}(x_p),
+\label{eq:bspline}
+\end{equation}
+where $w_b$ and $w_s$ scale the SiLU base and spline terms, $B_{i,k}(x_p)$ are order-$k$ B-spline basis functions, and $c_{q,p,i}$ are learnable spline coefficients regularized with an L1 penalty ($10^{-4}$).
+
+\textit{3) Chebyshev-KAN (ChebyKAN) [19]:} Maps inputs via $\tilde{x}_p = \tanh(x_p / 1.5) \in (-1, 1)$ so $[-3, 3]$ avoids hard boundary saturation, expanding degree-$D=5$ Chebyshev polynomials (2{,}384~params):
+\begin{equation}
+\begin{aligned}
+T_n(\tilde{x}_p) &= 2\tilde{x}_p T_{n-1}(\tilde{x}_p) - T_{n-2}(\tilde{x}_p), \quad T_0 = 1,\; T_1 = \tilde{x}_p,\\
+\phi_{q,p}(x_p) &= w_b \operatorname{SiLU}(x_p) + \sum_{n=0}^{D} c_{q,p,n}\, T_n(\tilde{x}_p),
+\end{aligned}
+\label{eq:cheby}
+\end{equation}
+where $T_n(\tilde{x}_p)$ is the degree-$n$ Chebyshev polynomial of the first kind and $c_{q,p,n}$ are its learnable edge coefficients.
+
+\textit{4) Gaussian-RBF FastKAN [20]:} Replaces spline recursion with $M=8$ uniform Gaussian RBFs centered on $[-3.0, 3.0]$ (3{,}056~params):
+\begin{equation}
+\phi_{q,p}(x_p) = w_b \operatorname{SiLU}(x_p) + \sum_{g=1}^{M} w_{q,p,g} \exp\!\left(-\left(\frac{x_p - \mu_g}{h}\right)^2\right),
+\label{eq:fastkan}
+\end{equation}
+where $\mu_g$ are fixed grid centers on $[-3.0, 3.0]$, $h$ is the grid spacing, and $w_{q,p,g}$ are learnable RBF weights.
+
+\textit{5) Validation-Selected Objective [25]:} Across 3-seed validation loss ablations (Section~\ref{sec:ablations}), \model{Focal} loss ($\alpha = 0.75$, $\gamma = 2.0$) achieved the highest validation strict-FAR detection composite and is used consistently for all neural models:
+\begin{equation}
+\mathcal{L}_{\mathrm{FL}}(p_t) = -\alpha_t (1 - p_t)^{\gamma} \ln(p_t),
+\label{eq:focal}
+\end{equation}
+where $p_t$ is the predicted probability of the true class, $\alpha_t \in \{\alpha, 1-\alpha\}$ balances positive and negative examples, and $\gamma \ge 0$ down-weights easy snapshots.
+
+\textit{6) Calibrated 1D Partial-Dependence and Edge Inspection:} Because focal loss distorts raw probability magnitudes, we fit validation-only Platt scaling $g_{\text{cal}}$ [27] on model logits. For any model $f_\theta$ (KAN, MLP, or \model{XGBoost}), the calibrated 1D partial-dependence profile over a 1{,}000-row background sample $\mathcal{B}$ is:
+\begin{equation}
+\hat{r}_j(v) = \frac{1}{|\mathcal{B}|} \sum_{\bm{x} \in \mathcal{B}} g_{\text{cal}}\!\left(\sigma\!\left(f_\theta(\bm{x}_{-j}, \tilde{v}_j)\right)\right),
+\label{eq:risk_curve}
+\end{equation}
+where $\sigma(\cdot)$ is the logistic sigmoid, $\bm{x}_{-j}$ holds all other features at their observed background values, $\tilde{v}_j$ is the log-standardized value of sensor $v$, and $g_{\text{cal}}$ maps raw scores to cohort-calibrated probabilities. In plain words, $\hat{r}_j(v)$ shows how the model's average predicted failure risk changes as sensor $j$ sweeps across $v$ while all other counters stay realistic. To distinguish model-agnostic partial dependence from KAN-native structure, we separately plot direct first-layer univariate edge activations $\phi_{q,p}(z)$ over $z \in [-3, 3]$.
+
+\subsection{Performance Metrics Used}\label{sec:metrics}
+\textit{1) Snapshot Discrimination:} We report AUROC and non-interpolated Average Precision (PR-AUC) [26]:
+\begin{equation}
+\mathrm{PR\text{-}AUC} = \sum_{k} (R_k - R_{k-1}) P_k.
+\label{eq:prauc}
+\end{equation}
+
+\textit{2) Drive-Level Alerting Rule and Fleet Precision:} For each drive $d$ with retained snapshots $\mathcal{S}(d)$ (excluding the dropped 15--30~d buffer), drive $d$ is alerted ($A_d = 1$) iff $\max_{t \in \mathcal{S}(d)} \hat{p}_{d,t} \ge \tau$, and $Y_d = 1$ iff drive $d$ fails in the evaluation window. Letting $\mathrm{TP}_d, \mathrm{FP}_d, \mathrm{FN}_d, \mathrm{TN}_d$ denote drive counts and $P_d = \mathrm{TP}_d / (\mathrm{TP}_d + \mathrm{FP}_d)$ denote cohort drive precision:
+\begin{equation}
+\begin{aligned}
+\mathrm{FDR} &= \frac{\mathrm{TP}_d}{\mathrm{TP}_d + \mathrm{FN}_d}, \qquad
+\mathrm{FAR} = \frac{\mathrm{FP}_d}{\mathrm{FP}_d + \mathrm{TN}_d}, \\
+F_{1,d} &= \frac{2 P_d \cdot \mathrm{FDR}}{P_d + \mathrm{FDR}}.
+\end{aligned}
+\label{eq:drive_metrics}
+\end{equation}
+Because the $10{:}1$ cohort over-represents failures relative to the full fleet ($\pi_{\text{fleet}} = 0.336\%$), we convert realized $(\mathrm{FDR}, \mathrm{FAR})$ to expected full-fleet precision via Bayes' rule:
+\begin{equation}
+P_{\text{fleet}} = \frac{\mathrm{FDR}\cdot \pi_{\text{fleet}}}{\mathrm{FDR}\cdot \pi_{\text{fleet}} + \mathrm{FAR}\cdot (1 - \pi_{\text{fleet}})}.
+\label{eq:bayes_prec}
+\end{equation}
+In plain words, precision drops sharply on a real fleet because healthy drives outnumber failing drives roughly $300{:}1$, so even a 1\% false-alarm rate generates thousands of false alerts alongside true catches.
+Warning lead time is the mean days remaining until $T_{\text{fail}}$ at the earliest positive alert within $[0, 14]$~d for detected failing drives. To reduce threshold variance, \textit{thr\_far1} is set at the 99th percentile of pooled Train+Validation healthy-drive maximum scores ($\sim 8{,}312$ healthy drives); we also report exact 1.0\% test-FAR Drive FDR from each test drive-level ROC curve and 1{,}000-replicate drive-level bootstrap 95\% CIs [28].
+
+\textit{3) Uniform Single-Thread Systems Profiling:} To avoid PyTorch-vs.-sklearn dispatcher bias, \model{LogReg}, MLPs, and KANs are exported to compressed float32 pure-NumPy archives (\texttt{.npz}; verified $\le 10^{-7}$ max absolute difference vs.\ PyTorch), and all models (including trees with \texttt{n\_jobs=1}) are timed under \texttt{threadpool\_\allowbreak limits(1)} at batch size 1 over 800 calls after warmup, reporting median ($p_{50}$) and $p_{95}$ latency ($\mu$s).
+
+\section{Results and Discussion}\label{sec:results}
+\textbf{Findings at a glance:}
+\begin{itemize}[leftmargin=*, itemsep=1.5pt, topsep=2pt]
+\item \textit{Strict 1\% FAR parity:} At the 1.0\% FAR SLA, the non-ML \model{RawRule-Sum} heuristic ($48.5 \pm 7.4\%$ oracle FDR) matches or exceeds compact KANs, \model{XGBoost}, and MLPs within overlapping intervals.
+\item \textit{Where KANs gain:} \model{BSplineKAN} leads 3-split PR-AUC ($0.332 \pm 0.062$), while \model{ChebyKAN} and \model{FastKAN} achieve higher balanced Max-$F_1$ ($68.7\%$ and $68.5\%$) than \model{RawRule-Sum} ($63.6\%$).
+\item \textit{Lightweight deployment:} Pure-NumPy \model{ChebyKAN} (10.3~KB, 167.8~$\mu$s) and \model{FastKAN} (13.4~KB, 112.3~$\mu$s) are 14--456$\times$ smaller than forests and score live \texttt{smartctl -A -j} output in 1.38~ms.
+\item \textit{Fleet realism:} Under true fleet prevalence ($\pi_{\text{fleet}} = 0.336\%$), expected precision at $\sim 1\%$ FAR is 12--19\%, not the $\sim 80\%$ cohort precision.
+\end{itemize}
+
+Table~\ref{tab:splits} summarizes the seed-42 cohort partition counts (splits 123 and 2026 share identical drive counts). Experiments ran on an AMD Ryzen~5 7530U Linux workstation (14~GiB RAM, Python~3.12, CPU PyTorch~2.15.0 [30], capped at 3~threads for thermal stability).
+
+\begin{table}[!t]
+\centering
+\caption{Cohort partition counts for seed-42 drive-level split (zero serial overlap across Train, Validation, and Test).}
+\label{tab:splits}
+\footnotesize
+\begin{tabular}{@{}l r r r r@{}}
+\toprule
+\textbf{Split} & \textbf{Drives} & \textbf{Failed} & \textbf{Snapshots} & \textbf{Pos.\ ($\pi$)} \\
+\midrule
+Train (70\%) & 7{,}530 & 685 & 614{,}156 & 9{,}180 (1.49\%) \\
+Validation (15\%) & 1{,}614 & 147 & 131{,}559 & 1{,}955 (1.49\%) \\
+Test (15\%) & 1{,}614 & 146 & 130{,}448 & 1{,}923 (1.47\%) \\
+\midrule
+Total & 10{,}758 & 978 & 876{,}163 & 13{,}058 (1.49\%) \\
+\bottomrule
+\end{tabular}
+\par\vspace{2pt}\noindent{\scriptsize\textit{Acronyms: Pos.: Positive Pre-Failure Snapshots.}\par}
+\end{table}
+
+\subsection{Pre-Failure Shifts and Raw-Counter Trade-Off}\label{sec:eda}
+Because raw S.M.A.R.T. means are heavily skewed by extreme outliers, Figure~\ref{fig:eda} plots non-zero drive prevalence with 95\% bootstrap CIs for SMART~5 and 197, and median plus interquartile range (IQR) for SMART~194. Within 14~days of failure, the share of drives with SMART~$5 > 0$ climbs from 47\% to 59\% (vs.\ 4.0\% healthy), and SMART~$197 > 0$ rises from 38\% to 53\% (vs.\ 1.6\% healthy). By contrast, daily median drive temperature remains stable at $33^\circ$C (IQR 30--$37^\circ$C), matching healthy drives ($33^\circ$C), indicating no acute pre-failure thermal spike in daily medians. Alerting whenever SMART~5, 197, or $198 > 0$ (\model{RawRule-Binary}) catches 72.2\% of failures (105.7/146 drives) but incurs a 4.32\% FAR---translating to just 5.5\% full-fleet precision ($\sim 12{,}500$ false evictions per quarter across 291{,}331 drives).
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig1_eda_pre_failure_trajectories.pdf}
+\caption{Pre-failure telemetry over the final 14 days on the training split: non-zero prevalence with 95\% bootstrap CIs for (a)~SMART~5 and (b)~SMART~197, and (c)~median with IQR for SMART~194 temperature vs.\ healthy baseline.}
+\label{fig:eda}
+\end{figure*}
+
+\subsection{Strict-SLA Detection Across Drive Splits}\label{sec:strict_sla}
+Table~\ref{tab:main_far1} reports 3-split mean $\pm$ SD performance at the pooled 1\% FAR threshold (\textit{thr\_far1}) alongside exact 1.0\% test-FAR Drive FDR and full-fleet Bayes precision~\eqref{eq:bayes_prec}; Figure~\ref{fig:roc_pr} shows seed-42 ROC and PR curves. Three empirical findings emerge:
+
+\begin{table*}[!t]
+\centering
+\caption{Primary strict-SLA benchmark (\textit{thr\_far1}, 3~random drive-level splits, 146~test failures/split; $\pm$ denotes SD across split/init seeds 42, 123, 2026). Val-Cal FDR is Drive FDR at the pooled Train+Validation 1\%-FAR threshold; Real.\ FAR is realized test Drive FAR. Bold marks the best value per column among rows that satisfy the 1.00\% FAR SLA (excluding every $^\dagger$ row and RawRule-Binary). $^\dagger$Realized test FAR exceeds 1.00\%.}
+\label{tab:main_far1}
+\scriptsize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}l r@{$\,\pm\,$}l r@{$\,\pm\,$}l r@{$\,\pm\,$}l r@{$\,\pm\,$}l r@{$\,\pm\,$}l r r r@{}}
+\toprule
+\textbf{Model} & \multicolumn{2}{c}{\textbf{AUROC}} & \multicolumn{2}{c}{\textbf{PR-AUC}} & \multicolumn{2}{c}{\textbf{Val-Cal FDR (\%)}} & \multicolumn{2}{c}{\textbf{Exact-1\% FDR (\%)}} & \multicolumn{2}{c}{\textbf{Real.\ FAR (\%)}} & \textbf{Fleet Prec.\ (\%)} & \textbf{Drive $F_1$ (\%)} & \textbf{Lead (Days)} \\
+\midrule
+RawRule-Binary & 0.797 & 0.016 & 0.117 & 0.019 & 72.2 & 4.4 & \multicolumn{2}{c}{--} & 4.32 & 0.83\rlap{$^\dagger$} & 5.5 & 67.1 & 11.3 \\
+RawRule-Sum & 0.804 & 0.017 & 0.301 & 0.066 & 46.0 & 3.5 & \textbf{48.5} & \textbf{7.4} & \textbf{0.77} & \textbf{0.45} & \textbf{19.2} & \textbf{59.9} & \textbf{10.4} \\
+LogReg & \textbf{0.837} & \textbf{0.006} & 0.287 & 0.042 & 38.3 & 1.2 & 41.0 & 1.3 & 0.86 & 0.10 & 13.1 & 52.1 & 9.2 \\
+RF-Small & 0.851 & 0.012 & 0.299 & 0.079 & 54.9 & 2.9 & 46.1 & 17.3 & 1.43 & 0.68\rlap{$^\dagger$} & 13.0 & 64.9 & 9.9 \\
+RandomForest & 0.848 & 0.011 & 0.288 & 0.075 & 57.6 & 1.3 & 45.8 & 13.1 & 1.64 & 0.63\rlap{$^\dagger$} & 11.7 & 66.3 & 10.3 \\
+XGBoost & 0.834 & 0.004 & 0.309 & 0.059 & \textbf{46.9} & \textbf{7.5} & 46.5 & 9.4 & 0.98 & 0.39 & 14.9 & 59.6 & 8.6 \\
+MLP-Matched & 0.834 & 0.011 & 0.320 & 0.063 & 46.2 & 3.6 & 39.2 & 14.1 & 1.16 & 0.36\rlap{$^\dagger$} & 12.6 & 58.6 & 8.8 \\
+MLP-Large & 0.834 & 0.013 & 0.321 & 0.061 & 44.0 & 6.6 & 44.7 & 6.9 & 1.02 & 0.25\rlap{$^\dagger$} & 12.8 & 56.8 & 9.0 \\
+\addlinespace[2pt]
+BSplineKAN & 0.846 & 0.022 & 0.332 & 0.062 & 45.5 & 6.0 & 44.9 & 8.9 & 1.07 & 0.45\rlap{$^\dagger$} & 13.9 & 58.2 & 9.3 \\
+ChebyKAN & 0.829 & 0.018 & \textbf{0.317} & \textbf{0.050} & 45.3 & 2.7 & 46.5 & 7.4 & 0.84 & 0.38 & 16.9 & 58.9 & 8.9 \\
+FastKAN & 0.841 & 0.015 & 0.324 & 0.058 & 49.4 & 2.6 & 43.3 & 6.8 & 1.14 & 0.24\rlap{$^\dagger$} & 13.0 & 61.4 & 8.9 \\
+\bottomrule
+\end{tabular*}
+\par\vspace{2pt}\noindent{\scriptsize\textit{Acronyms: AUROC: Area Under Receiver Operating Characteristic; FAR: False Alarm Rate; FDR: Failure Detection Rate; PR-AUC: Precision-Recall Area Under the Curve; Prec.: Precision; Real.: Realized; Val-Cal: Validation-Calibrated.}\par}
+\end{table*}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig2_roc_and_pr_curves.pdf}
+\caption{Seed-42 held-out test (a)~ROC and (b)~Precision-Recall curves comparing KAN variants against raw-counter and ML baselines.}
+\label{fig:roc_pr}
+\end{figure}
+
+First, \model{BSplineKAN} attains the highest mean PR-AUC ($0.332 \pm 0.062$, a $22.6\times$ lift over $\pi = 0.0147$), followed by \model{FastKAN} ($0.324 \pm 0.058$), \model{MLP-Large} ($0.321$), and \model{MLP-Matched} ($0.320$). Second, at exact 1.0\% test FAR, the non-ML \model{RawRule-Sum} heuristic is a strong baseline ($48.5\% \pm 7.4\%$, 71.0/146 drives), and all strong ML models---tuned \model{XGBoost} (46.5\%, 68.0/146), \model{ChebyKAN} (46.5\%, 68.0/146), \model{RF-Small} (46.1\%), \model{RandomForest} (45.8\%), \model{BSplineKAN} (44.9\%, 65.7/146), \model{MLP-Large} (44.7\%), and \model{FastKAN} (43.3\%, 63.3/146)---lie within overlapping split SDs and 95\% bootstrap CIs (e.g., seed-42 Exact-1\% FDR 95\% CI is $[21.2\%, 61.0\%]$ for \model{FastKAN} and $[24.0\%, 61.0\%]$ for \model{XGBoost}, reflecting re-estimation of the 99th-percentile healthy cutoff inside each of the 1{,}000 bootstrap replicates over $n_h = 1{,}468$ drives in discrete $1/146$ steps, vs.\ narrower fixed-threshold CIs of $[41.8\%, 58.2\%]$ and $[44.5\%, 59.6\%]$). Third, even after pooling Train+Validation healthy drives, quantile transfer remains noisy across splits: only \model{RawRule-Sum} (0.77\%), \model{ChebyKAN} (0.84\%), \model{LogReg} (0.86\%), and tuned \model{XGBoost} (0.98\%) stay $\le 1.00\%$ mean realized FAR, while \model{BSplineKAN} (1.07\%) and \model{FastKAN} (1.14\%) overshoot modestly, and forests (1.43--1.64\%) exceed the 1.00\% design target substantially (by 43--64\% relative to the 1\% budget). Under true full-fleet prevalence ($\pi_{\text{fleet}} = 0.336\%$), realistic precision at $\sim 1\%$ FAR is 12--19\%, not the $\sim 80\%$ cohort precision. Finally, KAN warning lead times (8.9--9.3~d) are roughly one day shorter than \model{RandomForest} and \model{RawRule-Sum} (10.3--10.4~d).
+
+\subsection{Balanced Max-$F_1$ and March Holdout}\label{sec:balanced_march}
+At the validation Max-$F_1$ operating point (Table~\ref{tab:max_f1}, Figure~\ref{fig:lead_time}), \model{ChebyKAN} ($62.4\% \pm 8.8\%$ FDR, $68.7\% \pm 5.7\%$ Drive $F_1$) and \model{FastKAN} ($62.0\% \pm 5.4\%$ FDR, $68.5\% \pm 2.4\%$ Drive $F_1$) show higher point estimates than \model{RawRule-Sum} (53.3\% FDR, 63.6\% $F_1$), \model{LogReg} (53.3\%), tuned \model{XGBoost} (57.9\%), and both MLPs (59.0\%), while \model{BSplineKAN} leads snapshot $F_1$ ($0.431 \pm 0.068$); however, split SDs overlap and \model{RandomForest} ($62.0\% \pm 6.9\%$ FDR) and \model{RF-Small} (Drive $F_1$ $68.3\%$) match the KANs.
+
+\begin{table*}[!t]
+\centering
+\caption{Balanced Max-$F_1$ operating point (\textit{thr\_f1}, 3~random drive-level splits; $\pm$ denotes SD across split/init seeds 42, 123, 2026). Bold marks the best value per column (ties bolded).}
+\label{tab:max_f1}
+\scriptsize
+\setlength{\tabcolsep}{4.0pt}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}l r@{$\,\pm\,$}l r@{$\,\pm\,$}l r@{$\,\pm\,$}l r@{$\,\pm\,$}l r@{$\,\pm\,$}l r@{$\,\pm\,$}l@{}}
+\toprule
+\textbf{Model} & \multicolumn{2}{c}{\textbf{Snap.\ $F_1$}} & \multicolumn{2}{c}{\textbf{Drive FDR (\%)}} & \multicolumn{2}{c}{\textbf{Drive FAR (\%)}} & \multicolumn{2}{c}{\textbf{Cohort Prec.\ (\%)}} & \multicolumn{2}{c}{\textbf{Drive $F_1$ (\%)}} & \multicolumn{2}{c}{\textbf{Lead (Days)}} \\
+\midrule
+RawRule-Sum & 0.353 & 0.025 & 53.3 & 5.7 & \textbf{1.41} & \textbf{0.17} & 79.0 & 1.7 & 63.6 & 4.3 & \textbf{10.8} & \textbf{0.7} \\
+LogReg & 0.388 & 0.014 & 53.3 & 2.7 & 1.48 & 0.22 & 78.3 & 2.3 & 63.4 & 1.7 & 9.9 & 0.2 \\
+RF-Small & 0.397 & 0.071 & 60.4 & 1.3 & 1.66 & 0.86 & 79.1 & 7.2 & 68.3 & 2.4 & 10.4 & 1.1 \\
+RandomForest & 0.396 & 0.064 & 62.0 & 6.9 & 2.07 & 0.53 & 75.1 & 4.5 & 67.7 & 4.7 & 10.7 & 0.5 \\
+XGBoost & 0.422 & 0.040 & 57.9 & 1.5 & 1.45 & 0.28 & 79.9 & 2.9 & 67.1 & 1.8 & 9.8 & 0.2 \\
+MLP-Matched & 0.423 & 0.035 & 59.0 & 5.0 & 1.45 & 0.50 & \textbf{80.6} & \textbf{4.2} & 67.9 & 2.2 & 9.6 & 0.1 \\
+MLP-Large & 0.412 & 0.025 & 59.0 & 4.2 & 1.59 & 0.38 & 78.9 & 3.0 & 67.4 & 1.8 & 9.6 & 0.1 \\
+\addlinespace[2pt]
+BSplineKAN & \textbf{0.431} & \textbf{0.068} & 58.6 & 5.4 & 1.57 & 0.25 & 78.8 & 3.6 & 67.1 & 4.6 & 9.7 & 0.6 \\
+ChebyKAN & 0.418 & 0.036 & \textbf{62.4} & \textbf{8.8} & 1.86 & 0.31 & 77.0 & 2.7 & \textbf{68.7} & \textbf{5.7} & 10.0 & 0.3 \\
+FastKAN & 0.425 & 0.053 & 62.0 & 5.4 & 1.86 & 0.66 & 77.3 & 5.1 & 68.5 & 2.4 & 9.9 & 0.8 \\
+\bottomrule
+\end{tabular*}
+\par\vspace{2pt}\noindent{\scriptsize\textit{Acronyms: FAR: False Alarm Rate; FDR: Failure Detection Rate; Prec.: Precision; Snap.: Snapshot.}\par}
+\end{table*}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig6_lead_time_and_detection.pdf}
+\caption{Three-split mean (a)~Drive FDR at Exact-1\% FAR vs.\ Max-$F_1$ and (b)~warning lead time (days) with $\pm$1 SD bars.}
+\label{fig:lead_time}
+\end{figure}
+
+Table~\ref{tab:temporal} further evaluates causal forward generalization on the March~2024 temporal holdout (Train Jan~1--Feb~14, Val Feb~15--29, Test March~1--31 across 273 unseen March failures; temporal, not drive-disjoint, as surviving test drives appear in training as healthy rows). Under temporal shift, all models exhibit conservative realized FAR ($0.13$--$0.57\%$). At oracle 1\%-FAR, \model{BSplineKAN} (52.7\%, 95\% CI $[46.9, 58.2]$) and \model{ChebyKAN} (52.4\%, $[46.5, 58.2]$) attain higher point estimates than \model{RawRule-Sum} (45.8\%, $[39.9, 52.0]$), \model{RandomForest} (46.5\%), tuned \model{XGBoost} (49.8\%), and \model{MLP-Matched} (51.3\%, highest March PR-AUC 0.307 and validated-threshold FDR 35.2\%), though all 95\% CIs overlap and \model{FastKAN} (47.6\%) trails tuned \model{XGBoost} and \model{LogReg} (49.8\%).
+
+\begin{table*}[!t]
+\centering
+\caption{Causal temporal holdout (Test: March~2024, 273~failed drives). Fleet~P.\ is computed via~\eqref{eq:bayes_prec} using validated-threshold (FDR, FAR) and March one-month prevalence $273 / 291{,}331 \approx 0.094\%$. 95\% CIs are 1{,}000-replicate drive-level bootstraps from saved March drive counts (oracle CIs hold the 1\%-FAR cutoff fixed). Bold marks the best value per column (ties bolded).}
+\label{tab:temporal}
+\scriptsize
+\setlength{\tabcolsep}{4.0pt}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}l r r r r r r@{}}
+\toprule
+\textbf{Model} & \textbf{AUROC} & \textbf{PR-AUC} & \textbf{FDR at Val.\ Thr.\ (\%) [95\% CI]} & \textbf{Oracle 1\%-FAR FDR (test-ROC) (\%) [95\% CI]} & \textbf{Real.\ FAR (\%)} & \textbf{Fleet P.\ (\%)} \\
+\midrule
+RawRule-Sum & 0.783 & 0.236 & 31.9 [26.7, 37.4] & 45.8 [39.9, 52.0] & 0.41 & 6.7 \\
+LogReg & 0.833 & 0.267 & 29.7 [24.9, 35.5] & 49.8 [44.3, 55.3] & 0.48 & 5.5 \\
+RandomForest & 0.840 & 0.247 & 29.7 [24.5, 34.8] & 46.5 [41.0, 52.4] & 0.53 & 5.0 \\
+XGBoost & 0.837 & 0.300 & 25.3 [20.1, 30.4] & 49.8 [44.3, 56.0] & \textbf{0.13} & \textbf{15.0} \\
+MLP-Matched & \textbf{0.843} & \textbf{0.307} & \textbf{35.2 [29.7, 41.0]} & 51.3 [45.8, 57.1] & 0.44 & 7.0 \\
+BSplineKAN & \textbf{0.843} & 0.287 & 31.9 [26.4, 37.4] & \textbf{52.7 [46.9, 58.2]} & 0.57 & 5.0 \\
+ChebyKAN & 0.833 & 0.273 & 33.7 [28.2, 39.2] & 52.4 [46.5, 58.2] & 0.53 & 5.6 \\
+FastKAN & 0.835 & 0.258 & 31.1 [26.0, 36.6] & 47.6 [41.8, 53.5] & 0.51 & 5.4 \\
+\bottomrule
+\end{tabular*}
+\par\vspace{2pt}\noindent{\scriptsize\textit{Acronyms: AUROC: Area Under Receiver Operating Characteristic; CI: Confidence Interval; FAR: False Alarm Rate; FDR: Failure Detection Rate; Fleet P.: Full-Fleet Precision; PR-AUC: Precision-Recall Area Under the Curve; Real.: Realized; ROC: Receiver Operating Characteristic; Val.\ Thr.: Validated Threshold.}\par}
+\end{table*}
+
+\subsection{Footprint, Latency, and \textit{smartctl} Scorer}\label{sec:systems}
+Table~\ref{tab:sys_prof} and Figure~\ref{fig:pareto} compare serialized artifact size and single-thread batch-1 latency ($p_{50}$/$p_{95}$). Pure-NumPy \model{FastKAN} (13.4~KB, 112.3~$\mu$s $p_{50}$) and \model{ChebyKAN} (10.3~KB, 167.8~$\mu$s) are comparable in size and speed to \model{MLP-Matched} (15.7~KB, 97.5~$\mu$s) and tuned \model{XGBoost} (22.3~KB, 213.9~$\mu$s), while remaining 14--456$\times$ smaller than \model{RF-Small} (189.6~KB) and \model{RandomForest} (6{,}122.2~KB). We note that \model{LogReg} (0.7~KB, 22.2~$\mu$s) and tuned \model{XGBoost} (1.4~s training) are substantially faster to train than KANs (13.9--68.6~s), and even \model{RandomForest}'s 18.1~ms latency is modest relative to \textit{smartd}'s default 30-minute polling interval [29]; thus the primary systems advantage of \model{FastKAN}/\model{ChebyKAN} over forests is minimal memory footprint and dependency-free deployment.
+
+To demonstrate practical Linux integration, \texttt{scripts/\allowbreak smartctl\_\allowbreak kan\_\allowbreak scorer.py} parses live \texttt{smartctl -A -j} JSON output without PyTorch, updates a 7-day JSON ring buffer, and scores drives using the exported 13.4~KB \texttt{FastKAN\_\allowbreak export.npz} weights and Platt calibrator in 1.38~ms end-to-end (including JSON and disk I/O).
+
+\begin{table}[!t]
+\centering
+\caption{Uniform 1-thread batch-1 systems profile (3-split mean). Bold marks the smallest/fastest ML model.}
+\label{tab:sys_prof}
+\scriptsize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}l r r r r r@{}}
+\toprule
+\textbf{Model} & \textbf{Params} & \textbf{Size (KB)} & \textbf{p50 ($\mu$s)} & \textbf{p95 ($\mu$s)} & \textbf{Train (s)} \\
+\midrule
+RawRule-Sum & 0 & 0.1 & 2.3 & 2.4 & 0.0 \\
+LogReg & \textbf{21} & \textbf{0.7} & \textbf{22.2} & \textbf{28.4} & \textbf{1.0} \\
+RF-Small & -- & 189.6 & 1{,}878.4 & 3{,}022.8 & 6.6 \\
+RandomForest & -- & 6{,}122.2 & 18{,}088.7 & 20{,}962.6 & 85.3 \\
+XGBoost & -- & 22.3 & 213.9 & 295.4 & 1.4 \\
+MLP-Matched & 3{,}649 & 15.7 & 97.5 & 117.4 & 21.5 \\
+MLP-Large & 13{,}505 & 52.0 & 135.8 & 161.1 & 26.6 \\
+\addlinespace[2pt]
+BSplineKAN & 3{,}728 & 14.6 & 384.6 & 585.6 & 68.6 \\
+ChebyKAN & 2{,}384 & 10.3 & 167.8 & 277.1 & 13.9 \\
+FastKAN & 3{,}056 & 13.4 & 112.3 & 137.4 & 16.1 \\
+\bottomrule
+\end{tabular}
+\par\vspace{2pt}\noindent{\scriptsize\textit{Acronyms: $p_{50}$/$p_{95}$: Median and 95th-Percentile Latency; Params: Parameter Count.}\par}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig3_systems_pareto_size_latency.pdf}
+\caption{Uniform 1-thread (a)~artifact size (KB) and (b)~p50 latency ($\mu$s) vs.\ Exact-1\% FAR Drive FDR.}
+\label{fig:pareto}
+\end{figure}
+
+\subsection{Loss and Width Ablations}\label{sec:ablations}
+Table~\ref{tab:ablation} and Figure~\ref{fig:ablation} summarize 3-seed ablations on Split~42 ($\pm$ denotes SD across initialization seeds 42, 123, and 2026). Loss selection maximized the 2-model (\model{FastKAN} + \model{ChebyKAN}) mean validation composite $\text{Val Comp.} = \text{Val PR-AUC} + 0.35 \times \text{Val Exact-1\% FDR}$, where \model{Focal ($\gamma=2$)} scored highest ($0.5074$ vs.\ $0.5072$ for \model{WeightedBCE}, $0.5056$ for \model{Focal ($\gamma=1$)}, and $0.5027$ for \model{BCE}) and was selected as our primary neural loss; on held-out test, \model{Focal ($\gamma=1$)} on \model{FastKAN} reaches the highest oracle 1\%-FAR FDR ($47.7\% \pm 3.9\%$), while \model{BCE} yields slightly higher test PR-AUC ($0.345 \pm 0.010$). Hidden width $H=16$ was fixed a priori for all KANs before test evaluation; the post-hoc width sweep ($H \in \{8, 16, 32\}$) shows that compact widths ($H=8, 16$) match $H=32$ within overlapping multi-seed SDs.
+
+\begin{table*}[!t]
+\centering
+\caption{3-seed loss and width ablations on Split~42 (mean $\pm$ SD across initialization seeds 42, 123, 2026). $\text{Val Comp.} = \text{Val PR-AUC} + 0.35 \times \text{Val Exact-1\% FDR}$ (averaged across FastKAN and ChebyKAN, Focal ($\gamma=2$) attains 0.5074 vs.\ 0.5072 WeightedBCE, 0.5056 Focal $\gamma=1$, and 0.5027 BCE). Hidden width $H=16$ was fixed a priori for KANs; the width sweep is post-hoc. For MLP, $H$ denotes the second hidden-layer width of a $(2H, H)$ net ($H=8$: 16--8; $H=16$: 32--16; $H=32$: 64--32). Bold marks best per block.}
+\label{tab:ablation}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}l l r r@{$\,\pm\,$}l r@{$\,\pm\,$}l r@{$\,\pm\,$}l r@{$\,\pm\,$}l@{}}
+\toprule
+\textbf{Model} & \textbf{Setting} & \textbf{Params} & \multicolumn{2}{c}{\textbf{Val PR-AUC}} & \multicolumn{2}{c}{\textbf{Val Comp.}} & \multicolumn{2}{c}{\textbf{Test PR-AUC}} & \multicolumn{2}{c}{\textbf{Oracle 1\%-FAR FDR (\%)}} \\
+\midrule
+FastKAN & BCE ($\gamma=0$) & 3{,}056 & 0.363 & 0.002 & 0.509 & 0.015 & \textbf{0.345} & \textbf{0.010} & 42.7 & 3.1 \\
+FastKAN & WeightedBCE & 3{,}056 & \textbf{0.375} & \textbf{0.015} & 0.521 & 0.023 & 0.337 & 0.023 & 44.5 & 1.8 \\
+FastKAN & Focal ($\gamma=1$) & 3{,}056 & 0.372 & 0.012 & \textbf{0.535} & \textbf{0.014} & 0.321 & 0.023 & \textbf{47.7} & \textbf{3.9} \\
+FastKAN & Focal ($\gamma=2$) & 3{,}056 & 0.369 & 0.017 & 0.533 & 0.037 & 0.340 & 0.002 & 42.5 & 6.3 \\
+ChebyKAN & BCE ($\gamma=0$) & 2{,}384 & 0.354 & 0.006 & 0.496 & 0.021 & 0.322 & 0.007 & 37.9 & 4.3 \\
+ChebyKAN & WeightedBCE & 2{,}384 & 0.346 & 0.015 & 0.493 & 0.012 & 0.331 & 0.009 & 42.0 & 2.6 \\
+ChebyKAN & Focal ($\gamma=1$) & 2{,}384 & 0.340 & 0.019 & 0.476 & 0.018 & 0.330 & 0.012 & 44.1 & 0.8 \\
+ChebyKAN & Focal ($\gamma=2$) & 2{,}384 & 0.339 & 0.005 & 0.481 & 0.021 & 0.313 & 0.032 & 43.2 & 8.6 \\
+\midrule
+FastKAN & Width $H=8$ & 1{,}528 & 0.363 & 0.004 & 0.522 & 0.008 & 0.346 & 0.010 & 41.6 & 5.2 \\
+FastKAN & Width $H=16$ & 3{,}056 & \textbf{0.369} & \textbf{0.017} & \textbf{0.533} & \textbf{0.037} & 0.340 & 0.002 & 42.5 & 6.3 \\
+FastKAN & Width $H=32$ & 6{,}112 & 0.360 & 0.018 & 0.518 & 0.039 & 0.330 & 0.018 & \textbf{44.3} & \textbf{7.5} \\
+ChebyKAN & Width $H=8$ & 1{,}192 & 0.353 & 0.008 & 0.498 & 0.014 & 0.332 & 0.015 & 39.5 & 6.4 \\
+ChebyKAN & Width $H=16$ & 2{,}384 & 0.338 & 0.029 & 0.484 & 0.049 & 0.323 & 0.010 & 43.4 & 2.2 \\
+ChebyKAN & Width $H=32$ & 4{,}768 & 0.361 & 0.009 & 0.506 & 0.013 & 0.313 & 0.013 & 40.6 & 6.4 \\
+MLP & Width $H=8$ & 529 & 0.340 & 0.010 & 0.475 & 0.013 & \textbf{0.347} & \textbf{0.013} & 41.8 & 3.1 \\
+MLP & Width $H=16$ & 1{,}313 & 0.335 & 0.002 & 0.490 & 0.010 & 0.338 & 0.010 & 40.0 & 7.3 \\
+MLP & Width $H=32$ & 3{,}649 & 0.355 & 0.021 & 0.510 & 0.024 & 0.324 & 0.032 & 32.9 & 5.6 \\
+\bottomrule
+\end{tabular*}
+\par\vspace{2pt}\noindent{\scriptsize\textit{Acronyms: BCE: Binary Cross-Entropy; Comp.: Composite; FAR: False Alarm Rate; FDR: Failure Detection Rate; MLP: Multi-Layer Perceptron; PR-AUC: Precision-Recall Area Under the Curve; SD: Standard Deviation; Val: Validation.}\par}
+\end{table*}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig5_ablation_loss_and_compactness.pdf}
+\caption{Split-42 3-seed ablations: (a)~training loss sensitivity at Exact-1\% FAR and (b)~hidden-width parameter scaling ($H \in \{8, 16, 32\}$).}
+\label{fig:ablation}
+\end{figure}
+
+\subsection{Partial Dependence and KAN Edge Curves}\label{sec:curves}
+Figure~\ref{fig:curves}(a)--\allowbreak(e) compares Platt-calibrated 1D partial-dependence profiles~\eqref{eq:risk_curve} of all three KANs against \model{MLP-Matched} and \model{XGBoost}, with decile rug ticks showing data support and vertical lines marking the $z = +3.0$ clip boundary. After Platt calibration, baseline scores align realistically with the 1.49\% cohort prevalence. On SMART~5, 197, and 198, all models exhibit steep risk escalation above zero, and the flat right-hand plateaus explicitly correspond to the $z = +3.0$ clip boundary (around 20 reallocated, 4 pending, and 3 uncorrectable sectors) rather than learned saturation. On SMART~9 (Power-On Hours), KANs learn a smooth early-life dip (0--10k~h) and gradual mid-life rise (10k--35k~h) before tapering slightly in the sparse $>40$k~h region, whereas \model{XGBoost} produces a piecewise-constant step curve. On SMART~194 (Temperature), calibrated scores remain flat (1.3--1.5\%) across the dense 22--$40^\circ$C operating band (consistent with Figure~\ref{fig:eda}(c)) with a modest rise in the sparse $>42^\circ$C tail. Finally, Figure~\ref{fig:curves}(f) plots the largest-L1-norm direct first-layer \model{FastKAN} edge functions $\phi_{q,p}(z)$ over $z \in [-3, 3]$ (SMART~5: $q=8$, SMART~197: $q=0$, SMART~9: $q=8$, SMART~194: $q=1$), illustrating the smooth univariate basis responses learned by KAN layers.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig4_kan_learned_sensor_curves.pdf}
+\caption{Interpretability analysis (seed 42): (a)--(e)~Platt-calibrated 1D partial-dependence profiles (cohort-calibrated score~\%) comparing KANs, MLP-Matched, and XGBoost (bottom ticks show empirical deciles; dotted line marks $z = +3.0$ clip); (f)~direct first-layer FastKAN learned univariate edge functions $\phi(z)$ for the largest-L1-norm hidden unit $q$ per sensor.}
+\label{fig:curves}
+\end{figure*}
+
+\subsection{Answers to RQ1--RQ3 and Implications}\label{sec:rqs}
+\textbf{RQ1 (Predictive accuracy across splits and holdout):} Across three drive-level splits (Table~\ref{tab:main_far1}), \model{BSplineKAN} attains the highest mean PR-AUC ($0.332 \pm 0.062$), while at exact 1.0\% test FAR all leading ML models and \model{RawRule-Sum} ($48.5 \pm 7.4\%$) fall within overlapping split SDs and 95\% CIs. Under Max-$F_1$ (Table~\ref{tab:max_f1}) and the March temporal holdout (Table~\ref{tab:temporal}), \model{ChebyKAN} and \model{BSplineKAN} show higher point estimates on Drive $F_1$ and Exact-1\% FDR than \model{RawRule-Sum} and \model{RandomForest}.
+
+\textbf{RQ2 (Footprint and latency):} Exported to float32 pure NumPy (Table~\ref{tab:sys_prof}), \model{ChebyKAN} (10.3~KB, 167.8~$\mu$s $p_{50}$) and \model{FastKAN} (13.4~KB, 112.3~$\mu$s) match \model{MLP-Matched} (15.7~KB, 97.5~$\mu$s) and \model{XGBoost} (22.3~KB, 213.9~$\mu$s) while remaining 14--456$\times$ smaller than \model{RF-Small} and \model{RandomForest}. The \texttt{smartctl -A -j} CLI scorer runs in 1.38~ms end-to-end without PyTorch.
+
+\textbf{RQ3 (Interpretability):} After Platt calibration, 1D partial-dependence curves (Figure~\ref{fig:curves}(a)--(e)) are smooth for KANs and MLPs and piecewise-constant for \model{XGBoost}. Only KANs additionally expose direct first-layer edge activations $\phi_{q,p}(z)$ (Figure~\ref{fig:curves}(f)) without post-hoc approximation.
+
+\textbf{When is a KAN worth it?} At the strict 1.0\% FAR SLA, \model{RawRule-Sum} (0.1~KB, 2.3~$\mu$s) ties or beats every KAN variant on oracle FDR and realized FAR. A compact KAN is worth deploying only when operators need higher balanced Max-$F_1$ recall or direct univariate edge inspectability alongside a 10--15~KB dependency-free NumPy artifact.
+
+\subsection{Comparison with Prior Work and Study Contribution}\label{sec:prior_work}
+Table~\ref{tab:prior_comparison} contrasts our scope and empirical findings with three representative disk-failure studies that use public or large-scale enterprise fleets and temporal windowing.
+
+\begin{table*}[!t]
+\centering
+\caption{Comparison of study scope and findings. Reported outcomes are not directly comparable accuracy scores; the final row highlights this study, not a claim of superiority.}
+\label{tab:prior_comparison}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{@{}L{2.5cm} L{3.0cm} L{3.0cm} Y@{}}
+\toprule
+\textbf{Study} & \textbf{Fleet / Dataset} & \textbf{Models \& Protocol} & \textbf{Reported Scope / Key Finding} \\
+\midrule
+Lu et al.\ [4] & Large data-center operator (380k drives, 64 sites) & CNN-LSTM with SMART, I/O performance, and spatial features & Demonstrated higher FDR and lower FAR than SMART-only models on multi-source telemetry. \\
+Han et al.\ [5] & Backblaze + Alibaba (Public) & StreamDFP online GBDT; serial split and buffer exclusion & Established leak-free serial splitting and adaptive FDR under multi-quarter concept drift. \\
+Botezatu et al.\ [12] & IBM Enterprise ($>30$k drives, Private) & RGF and Logistic Regression; 10--15\,d window, changepoints & Achieved high replacement precision on enterprise HDD fleets. \\
+\addlinespace[2pt]
+This work & Backblaze Q1~2024 ($10{:}1$ cohort, 10{,}758 drives) + March holdout & Compact KANs vs.\ raw rules, RF, XGBoost, MLPs; 3 splits + temporal holdout & 3-split PR-AUC up to 0.332; Exact-1\% FAR FDR 43.3--46.5\% (3-split) and 47.6--52.7\% (March); 10.3--14.6~KB NumPy + \texttt{smartctl -A -j} CLI + 1D edge curves. \\
+\bottomrule
+\end{tabularx}
+\par\vspace{2pt}\noindent{\scriptsize\textit{Acronyms: CLI: Command-Line Interface; CNN: Convolutional Neural Network; FAR: False Alarm Rate; FDR: Failure Detection Rate; GBDT: Gradient Boosted Decision Tree; HDD: Hard Disk Drive; KAN: Kolmogorov-Arnold Network; LSTM: Long Short-Term Memory; MLP: Multi-Layer Perceptron; PR-AUC: Precision-Recall Area Under the Curve; RF: Random Forest; RGF: Regularized Greedy Forest; SMART: Self-Monitoring, Analysis, and Reporting Technology.}\par}
+\end{table*}
+
+\textbf{Study contribution:} The contribution of this work is an end-to-end, reproducible evaluation of three KAN basis families against transparent raw-counter heuristics, regularized trees, and parameter-matched MLPs under strict drive-level splitting, causal March holdout, full-fleet Bayes precision conversion, uniform single-thread pure-NumPy profiling, and a working \texttt{smartctl -A -j} scorer. No state-of-the-art accuracy claim is made; rather, the results characterize where compact KANs match strong baselines and where they offer footprint or inspection advantages.
+
+\subsection{Limitations and Reproducibility}\label{sec:limitations}
+\textbf{Single-quarter scope and right-censoring.} Evaluation spans a single quarter (Q1~2024) with 146~failures per random test split (273 in March), and post-March failures are right-censored.
+
+\textbf{Vendor encoding and omitted drive features.} Raw SMART~1 and~7 values are vendor-encoded and no vendor/model feature is included; normalized ATA attributes and vendor-specific counters (e.g., Seagate SMART~187) are omitted.
+
+\textbf{Unmatched healthy cohort.} Healthy drives in the $10{:}1$ cohort are sampled uniformly at random without matching to failing drives on drive model or age (power-on hours).
+
+\textbf{Clipping blindness.} The $[-3.0, 3.0]$ z-score clip makes all models blind to severity differences above $\approx 20$ reallocated (SMART~5), $4$ pending (SMART~197), and $3$ uncorrectable (SMART~198) sectors.
+
+\textbf{Oracle test-ROC thresholds.} Exact-1\% FAR FDR values use test-ROC (oracle) cutoffs rather than deployable pre-calibrated thresholds.
+
+\textbf{Non-disjoint March split and prevalence-dependent precision.} The March holdout is temporal rather than drive-disjoint (surviving test drives appear in Jan--Feb training as healthy rows), and Bayes fleet precision~\eqref{eq:bayes_prec} depends directly on the evaluation window's prevalence ($0.336\%$ quarterly vs.\ $0.094\%$ one-month).
+
+\textbf{Non-independent splits.} The three 70/15/15 random splits draw from the same 10{,}758-drive cohort, so their test sets overlap and are not statistically independent.
+
+\textbf{Prototype scope, SSD/NVMe gap, and no cost model.} The Python/NumPy \texttt{smartctl -A -j} scorer is not a native C \textit{smartd} plugin, has not been validated on SSD or NVMe drives, and this study does not include a financial cost model trading off false evictions against unplanned downtime.
+
+\textbf{Reproducibility.} All scripts (\texttt{src/}, \texttt{scripts/\allowbreak 02\_\allowbreak run\_\allowbreak experiments.py}, \texttt{scripts/\allowbreak smartctl\_\allowbreak kan\_\allowbreak scorer.py}), pinned \texttt{requirements.txt} (Python~3.12, PyTorch 2.15.0+cpu [30], scikit-learn 1.10.0 [31], XGBoost 3.4.1 [14]), sampling seed~42, and the 10{,}758-drive \texttt{cohort\_\allowbreak serials.csv} manifest (SHA-256 \texttt{c765389a\allowbreak a5572455}) are archived at \texttt{[repository URL]}.
+
+\section{Conclusion and Future Scope}\label{sec:conclusion}
+This study presented a reproducible empirical evaluation of compact Kolmogorov-Arnold Networks on Backblaze Q1~2024 S.M.A.R.T. telemetry alongside a pure-NumPy \texttt{smartctl -A -j} Linux scorer. Across three random drive-level splits, \model{BSplineKAN} (0.332) and \model{FastKAN} (0.324) attain the highest mean PR-AUC, while strict-SLA exact-1\% FAR detection is statistically comparable across KANs, tuned \model{XGBoost}, \model{RandomForest}, MLPs, and a critical-sector log-sum heuristic. On the March~2024 temporal holdout, \model{BSplineKAN} (52.7\%) and \model{ChebyKAN} (52.4\%) attain higher oracle 1\%-FAR point estimates than \model{RawRule-Sum} (45.8\%) and \model{RandomForest} (46.5\%) within overlapping 95\% CIs, while \model{FastKAN} (47.6\%) trails tuned \model{XGBoost} and \model{LogReg} (49.8\%). Exported to 10.3--14.6~KB pure-NumPy artifacts with 112--385~$\mu$s single-thread median latency, compact KANs combine lightweight deployment with direct univariate edge inspection. Future work will port \model{FastKAN} into a native C/C++ \textit{smartd} plugin, incorporate normalized ATA and NVMe SSD telemetry across multi-quarter fleets, and add online concept-drift adaptation.
+
+\begin{thebibliography}{31}
+\small
+\setlength{\itemsep}{1pt}
+\setlength{\parskip}{0pt}
+\bibitem{pinheiro2007} E. Pinheiro, W.-D. Weber, and L. A. Barroso, ``Failure trends in a large disk drive population,'' in \textit{Proc.\ 5th USENIX Conf.\ File Storage Technol.\ (FAST '07)}, 2007, pp. 17--28.
+\bibitem{schroeder2007} B. Schroeder and G. A. Gibson, ``Disk failures in the real world: What does an MTTF of 1,000,000 hours mean to you?'' in \textit{Proc.\ 5th USENIX Conf.\ File Storage Technol.\ (FAST '07)}, 2007, pp. 1--16.
+\bibitem{allen2004} B. Allen, ``Monitoring hard disks with SMART,'' \textit{Linux Journal}, no. 117, pp. 74--77, 2004.
+\bibitem{lu2020} S. Lu, B. Luo, T. Patel, Y. Yao, D. Tiwari, and W. Shi, ``Making disk failure predictions SMARTer!'' in \textit{Proc.\ 18th USENIX Conf.\ File Storage Technol.\ (FAST '20)}, 2020, pp. 151--167.
+\bibitem{han2023} S. Han \textit{et al.}, ``StreamDFP: A general stream mining framework for adaptive disk failure prediction,'' \textit{IEEE Trans.\ Comput.}, vol. 72, no. 2, pp. 520--534, 2023.
+\bibitem{grinsztajn2022} L. Grinsztajn, E. Oyallon, and G. Varoquaux, ``Why do tree-based models still outperform deep learning on typical tabular data?'' in \textit{Adv.\ Neural Inf.\ Process.\ Syst.\ (NeurIPS)}, vol. 35, 2022, pp. 507--520.
+\bibitem{liu2025kan} Z. Liu \textit{et al.}, ``KAN: Kolmogorov-Arnold networks,'' in \textit{Int.\ Conf.\ Learn.\ Represent.\ (ICLR)}, 2025. [Online]. Available: \url{https://arxiv.org/abs/2404.19756} (Accessed: Dec.\ 12, 2026).
+\bibitem{murray2005} J. F. Murray, G. F. Hughes, and K. Kreutz-Delgado, ``Machine learning methods for predicting failures in hard drives: A multiple-instance application,'' \textit{J.\ Mach.\ Learn.\ Res.}, vol. 6, pp. 783--816, 2005.
+\bibitem{zhu2013} B. Zhu, G. Wang, X. Liu, D. Hu, S. Lin, and J. Ma, ``Proactive drive failure prediction for large scale storage systems,'' in \textit{Proc.\ IEEE 29th Symp.\ Mass Storage Syst.\ Technol.\ (MSST '13)}, 2013, pp. 1--5.
+\bibitem{schroeder2016} B. Schroeder, R. Lagisetty, and A. Merchant, ``Flash reliability in production: The expected and the unexpected,'' in \textit{Proc.\ 14th USENIX Conf.\ File Storage Technol.\ (FAST '16)}, 2016, pp. 67--80.
+\bibitem{narayanan2016} I. Narayanan \textit{et al.}, ``SSD failures in datacenters: What? When? and Why?'' in \textit{Proc.\ 9th ACM Int.\ Syst.\ Storage Conf.\ (SYSTOR '16)}, 2016, pp. 1--11.
+\bibitem{botezatu2016} M. Botezatu, I. Giurgiu, J. Bogojeska, and D. Wiesmann, ``Predicting disk replacement towards reliable data centers,'' in \textit{Proc.\ 22nd ACM SIGKDD Int.\ Conf.\ Knowl.\ Discov.\ Data Min.\ (KDD '16)}, 2016, pp. 39--48.
+\bibitem{xu2016} C. Xu, G. Wang, X. Liu, D. Guo, and T.-Y. Liu, ``Health status assessment and failure prediction for hard drives with recurrent neural networks,'' \textit{IEEE Trans.\ Comput.}, vol. 65, no. 11, pp. 3502--3508, 2016.
+\bibitem{chen2016} T. Chen and C. Guestrin, ``XGBoost: A scalable tree boosting system,'' in \textit{Proc.\ 22nd ACM SIGKDD Int.\ Conf.\ Knowl.\ Discov.\ Data Min.\ (KDD '16)}, 2016, pp. 785--794.
+\bibitem{mahdisoltani2017} F. Mahdisoltani, I. Stefanovici, and B. Schroeder, ``Proactive error prediction to improve storage system reliability,'' in \textit{Proc.\ USENIX Annu.\ Tech.\ Conf.\ (ATC '17)}, 2017, pp. 391--402.
+\bibitem{xu2018} Y. Xu \textit{et al.}, ``Improving service availability of cloud systems by predicting disk error,'' in \textit{Proc.\ USENIX Annu.\ Tech.\ Conf.\ (ATC '18)}, 2018, pp. 481--494.
+\bibitem{alter2019} J. Alter, J. Xue, A. Dimnaku, and E. Smirni, ``SSD failures in the field: Symptoms, causes, and prediction models,'' in \textit{Proc.\ Int.\ Conf.\ High Perform.\ Comput., Netw., Storage Anal.\ (SC '19)}, 2019, pp. 1--14.
+\bibitem{liu2024kan2} Z. Liu, P. Ma, Y. Wang, W. Matusik, and M. Tegmark, ``KAN 2.0: Kolmogorov-Arnold networks meet science,'' arXiv:2408.10205, 2024. [Online]. Available: \url{https://arxiv.org/abs/2408.10205} (Accessed: Dec.\ 12, 2026).
+\bibitem{sidharth2024} S. S. Sidharth, A. R. Keerthana, R. Gokul, and K. P. Anas, ``Chebyshev polynomial-based Kolmogorov-Arnold networks,'' arXiv:2405.07200, 2024. [Online]. Available: \url{https://arxiv.org/abs/2405.07200} (Accessed: Dec.\ 12, 2026).
+\bibitem{li2024} Z. Li, ``Kolmogorov-Arnold networks are radial basis function networks,'' arXiv:2405.06721, 2024. [Online]. Available: \url{https://arxiv.org/abs/2405.06721} (Accessed: Dec.\ 12, 2026).
+\bibitem{poeta2024} E. Poeta \textit{et al.}, ``A benchmarking study of Kolmogorov-Arnold networks on tabular data,'' arXiv:2406.14529, 2024. [Online]. Available: \url{https://arxiv.org/abs/2406.14529} (Accessed: Dec.\ 12, 2026).
+\bibitem{eslamian2025} A. Eslamian, A. A. Aghaei, and Q. Cheng, ``TabKAN: Advancing tabular data analysis using Kolmogorov-Arnold network,'' arXiv:2504.06559, 2025. [Online]. Available: \url{https://arxiv.org/abs/2504.06559} (Accessed: Dec.\ 12, 2026).
+\bibitem{backblaze2024} Backblaze, Inc., ``Hard drive test data (Q1 2024),'' 2024. [Online]. Available: \url{https://www.backblaze.com/cloud-storage/resources/hard-drive-test-data} (Accessed: Dec.\ 12, 2026).
+\bibitem{kolmogorov1957} A. N. Kolmogorov, ``On the representation of continuous functions of many variables by superposition of continuous functions of one variable and addition,'' \textit{Dokl.\ Akad.\ Nauk SSSR}, vol. 114, no. 5, pp. 953--956, 1957.
+\bibitem{lin2017} T.-Y. Lin, P. Goyal, R. Girshick, K. He, and P. Doll\'ar, ``Focal loss for dense object detection,'' in \textit{Proc.\ IEEE Int.\ Conf.\ Comput.\ Vis.\ (ICCV '17)}, 2017, pp. 2980--2988.
+\bibitem{davis2006} J. Davis and M. Goadrich, ``The relationship between Precision-Recall and ROC curves,'' in \textit{Proc.\ 23rd Int.\ Conf.\ Mach.\ Learn.\ (ICML '06)}, 2006, pp. 233--240.
+\bibitem{platt1999} J. C. Platt, ``Probabilistic outputs for support vector machines and comparisons to regularized likelihood methods,'' in \textit{Advances in Large Margin Classifiers}, MIT Press, 1999, pp. 61--74.
+\bibitem{efron1993} B. Efron and R. J. Tibshirani, \textit{An Introduction to the Bootstrap}. New York: Chapman \& Hall, 1993.
+\bibitem{smartdman} B. Allen and C. Franke, ``\textit{smartd}(8) --- SMART Disk Monitoring Daemon,'' \textit{smartmontools} Manual Page, default 1800\,s (30-min) check interval. [Online]. Available: \url{https://www.smartmontools.org/browser/trunk/smartmontools/smartd.8.in}
+\bibitem{paszke2019} A. Paszke \textit{et al.}, ``PyTorch: An imperative style, high-performance deep learning library,'' in \textit{Adv.\ Neural Inf.\ Process.\ Syst.\ (NeurIPS)}, vol. 32, 2019, pp. 8024--8035.
+\bibitem{pedregosa2011} F. Pedregosa \textit{et al.}, ``Scikit-learn: Machine learning in Python,'' \textit{J.\ Mach.\ Learn.\ Res.}, vol. 12, pp. 2825--2830, 2011.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,1352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lightweight & Interpretable Linux Drive Failure Prediction — KANs on S.M.A.R.T. Telemetry</title>
+<style>
+  :root {
+    --bg-0: #050811;
+    --bg-1: #0b1120;
+    --bg-2: #111a2e;
+    --border: rgba(148, 163, 184, 0.16);
+    --border-bright: rgba(34, 211, 238, 0.45);
+    --text-0: #f8fafc;
+    --text-1: #cbd5e1;
+    --text-2: #7c8ea6;
+    --cyan: #22d3ee;
+    --cyan-dim: rgba(34, 211, 238, 0.14);
+    --violet: #a78bfa;
+    --violet-dim: rgba(167, 139, 250, 0.14);
+    --amber: #fb923c;
+    --amber-dim: rgba(251, 146, 60, 0.14);
+    --crimson: #f43f5e;
+    --crimson-dim: rgba(244, 63, 94, 0.14);
+    --emerald: #34d399;
+    --emerald-dim: rgba(52, 211, 153, 0.14);
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    width: 100%; height: 100%;
+    background: var(--bg-0);
+    color: var(--text-0);
+    font-family: var(--sans);
+    overflow: hidden;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Ambient grid + radial glow */
+  .ambient-bg {
+    position: fixed; inset: 0; z-index: 0; pointer-events: none;
+    background:
+      radial-gradient(ellipse 70% 55% at 15% 15%, rgba(34, 211, 238, 0.08), transparent 60%),
+      radial-gradient(ellipse 60% 50% at 85% 85%, rgba(167, 139, 250, 0.08), transparent 60%),
+      linear-gradient(rgba(148, 163, 184, 0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(148, 163, 184, 0.03) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 48px 48px, 48px 48px;
+  }
+
+  /* Stage */
+  .deck {
+    position: relative; width: 100vw; height: 100vh; z-index: 1;
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  .slide {
+    position: absolute; inset: 0;
+    padding: clamp(24px, 3.2vw, 48px) clamp(28px, 4.2vw, 68px) clamp(56px, 6vh, 72px);
+    display: flex; flex-direction: column; justify-content: center;
+    opacity: 0;
+    transform: translateY(18px) scale(0.985);
+    pointer-events: none;
+    transition: opacity 0.55s var(--ease), transform 0.55s var(--ease);
+    overflow: hidden;
+  }
+
+  .slide.active {
+    opacity: 1; transform: translateY(0) scale(1); pointer-events: auto;
+  }
+  .slide.exit-left {
+    opacity: 0; transform: translateX(-36px) scale(0.985);
+  }
+  .slide.exit-right {
+    opacity: 0; transform: translateX(36px) scale(0.985);
+  }
+
+  /* Staggered reveal children */
+  .slide .reveal {
+    opacity: 0; transform: translateY(16px);
+    transition: opacity 0.6s var(--ease), transform 0.6s var(--ease);
+  }
+  .slide.active .reveal { opacity: 1; transform: translateY(0); }
+  .slide.active .d1 { transition-delay: 0.08s; }
+  .slide.active .d2 { transition-delay: 0.16s; }
+  .slide.active .d3 { transition-delay: 0.24s; }
+  .slide.active .d4 { transition-delay: 0.32s; }
+  .slide.active .d5 { transition-delay: 0.40s; }
+
+  /* Common typography */
+  .kicker {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-family: var(--mono); font-size: clamp(11px, 1vw, 13px);
+    letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--cyan); margin-bottom: 10px;
+  }
+  .kicker .dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--cyan);
+    box-shadow: 0 0 10px var(--cyan);
+  }
+
+  h1.hero-title {
+    font-size: clamp(30px, 4.1vw, 58px);
+    line-height: 1.07; font-weight: 800; letter-spacing: -0.025em;
+    max-width: 18ch;
+  }
+  h2.slide-title {
+    font-size: clamp(24px, 2.9vw, 42px);
+    line-height: 1.12; font-weight: 750; letter-spacing: -0.02em;
+    margin-bottom: 8px;
+  }
+  .subtitle {
+    font-size: clamp(13px, 1.25vw, 17px);
+    color: var(--text-1); line-height: 1.5; max-width: 72ch;
+  }
+
+  .grad-cyan {
+    background: linear-gradient(120deg, #f8fafc 10%, #22d3ee 55%, #a78bfa 95%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .grad-crimson {
+    background: linear-gradient(120deg, #fb923c 0%, #f43f5e 75%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+
+  /* Glass panels */
+  .panel {
+    background: rgba(11, 17, 32, 0.78);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    backdrop-filter: blur(12px);
+    padding: clamp(14px, 1.6vw, 22px);
+  }
+  .panel-cyan { border-color: rgba(34, 211, 238, 0.3); box-shadow: 0 0 28px rgba(34, 211, 238, 0.06); }
+  .panel-crimson { border-color: rgba(244, 63, 94, 0.3); }
+  .panel-emerald { border-color: rgba(52, 211, 153, 0.3); }
+
+  .mono { font-family: var(--mono); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px;
+    font-family: var(--mono); font-size: 11px; font-weight: 600;
+    border: 1px solid var(--border); background: rgba(15, 23, 42, 0.8); color: var(--text-1);
+  }
+  .pill.cyan { border-color: rgba(34,211,238,0.4); background: var(--cyan-dim); color: var(--cyan); }
+  .pill.violet { border-color: rgba(167,139,250,0.4); background: var(--violet-dim); color: var(--violet); }
+  .pill.amber { border-color: rgba(251,146,60,0.4); background: var(--amber-dim); color: var(--amber); }
+  .pill.crimson { border-color: rgba(244,63,94,0.4); background: var(--crimson-dim); color: var(--crimson); }
+  .pill.emerald { border-color: rgba(52,211,153,0.4); background: var(--emerald-dim); color: var(--emerald); }
+
+  /* Interactive buttons */
+  .btn-group { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+  .tab-btn {
+    cursor: pointer; border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.75); color: var(--text-1);
+    padding: 7px 14px; border-radius: 8px;
+    font-family: var(--mono); font-size: 12px; font-weight: 600;
+    transition: all 0.2s var(--ease);
+  }
+  .tab-btn:hover { border-color: var(--cyan); color: var(--text-0); }
+  .tab-btn.active {
+    background: var(--cyan-dim); border-color: var(--cyan); color: var(--cyan);
+    box-shadow: 0 0 16px rgba(34, 211, 238, 0.18);
+  }
+
+  /* Slide 1 specific */
+  #heroCanvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; opacity: 0.9;
+  }
+  .hero-content { position: relative; z-index: 2; max-width: 980px; }
+  .hero-meta {
+    margin-top: 24px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  }
+  .hero-stats-strip {
+    margin-top: 26px; display: grid; grid-template-columns: repeat(4, minmax(130px, 1fr)); gap: 12px;
+    max-width: 780px;
+  }
+  .stat-mini {
+    background: rgba(11, 17, 32, 0.82); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 14px;
+  }
+  .stat-mini .val { font-family: var(--mono); font-size: clamp(18px, 1.9vw, 26px); font-weight: 800; color: var(--cyan); }
+  .stat-mini .lbl { font-size: 11px; color: var(--text-2); margin-top: 2px; }
+
+  /* Slide 2: Crisis & Fleet Simulator */
+  .crisis-grid {
+    display: grid; grid-template-columns: 1.05fr 1fr; gap: clamp(18px, 2.5vw, 34px);
+    align-items: center; margin-top: 16px;
+  }
+  .giant-num {
+    font-family: var(--mono); font-size: clamp(54px, 7.5vw, 108px);
+    font-weight: 900; line-height: 0.95; letter-spacing: -0.04em;
+  }
+  input[type="range"] {
+    width: 100%; accent-color: var(--cyan); cursor: pointer; height: 6px;
+  }
+  .sim-bars { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
+  .sim-bar-row .top { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 5px; font-family: var(--mono); }
+  .sim-track { height: 14px; background: rgba(148,163,184,0.12); border-radius: 999px; overflow: hidden; }
+  .sim-fill { height: 100%; border-radius: 999px; transition: width 0.35s var(--ease); }
+
+  /* Slide 3: Literature Matrix */
+  .lit-layout { display: grid; grid-template-columns: 1.45fr 1fr; gap: 18px; margin-top: 14px; align-items: start; }
+  .lit-table-wrap { max-height: 54vh; overflow-y: auto; border-radius: 12px; border: 1px solid var(--border); }
+  table.clean-table { width: 100%; border-collapse: collapse; font-size: clamp(11px, 0.95vw, 13px); }
+  table.clean-table th {
+    position: sticky; top: 0; background: #0f172a; color: var(--cyan);
+    text-align: left; padding: 10px 12px; font-family: var(--mono); font-size: 11px;
+    border-bottom: 1px solid var(--border);
+  }
+  table.clean-table td {
+    padding: 9px 12px; border-bottom: 1px solid rgba(148,163,184,0.08); color: var(--text-1); vertical-align: top;
+  }
+  table.clean-table tr:hover td { background: rgba(34, 211, 238, 0.05); }
+  .rq-card { padding: 13px 15px; border-radius: 11px; border: 1px solid var(--border); background: rgba(11,17,32,0.85); margin-bottom: 10px; }
+  .rq-card h4 { font-family: var(--mono); font-size: 12px; color: var(--cyan); margin-bottom: 4px; }
+  .rq-card p { font-size: clamp(11.5px, 1vw, 13.5px); color: var(--text-1); line-height: 1.42; }
+
+  /* Slide 4: Data Funnel */
+  .funnel-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 20px; margin-top: 16px; align-items: stretch; }
+  .funnel-step {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 16px; border-radius: 10px; border: 1px solid var(--border);
+    background: rgba(15,23,42,0.7); margin-bottom: 9px; position: relative;
+  }
+  .funnel-step .f-num { font-family: var(--mono); font-size: clamp(16px, 1.6vw, 22px); font-weight: 800; color: var(--cyan); }
+  .split-bar { display: flex; height: 28px; border-radius: 8px; overflow: hidden; margin: 12px 0; border: 1px solid var(--border); }
+  .split-seg { display: flex; align-items: center; justify-content: center; font-family: var(--mono); font-size: 11px; font-weight: 700; color: #050811; }
+  .timeline-strip { display: grid; grid-template-columns: 1fr 0.7fr 1fr; gap: 6px; margin-top: 10px; }
+  .tl-box { padding: 10px; border-radius: 8px; text-align: center; font-size: 11px; border: 1px solid var(--border); }
+
+  /* Slide 5: Architecture & Equations */
+  .arch-pipeline {
+    display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 16px;
+  }
+  .arch-node {
+    cursor: pointer; padding: 13px 12px; border-radius: 12px;
+    border: 1px solid var(--border); background: rgba(11,17,32,0.82);
+    transition: all 0.22s var(--ease); position: relative;
+  }
+  .arch-node:hover, .arch-node.active {
+    border-color: var(--cyan); background: rgba(34,211,238,0.08); transform: translateY(-3px);
+  }
+  .arch-node .step-tag { font-family: var(--mono); font-size: 10px; color: var(--cyan); margin-bottom: 5px; }
+  .arch-node h4 { font-size: 13.5px; margin-bottom: 4px; }
+  .arch-node p { font-size: 11.5px; color: var(--text-2); line-height: 1.35; }
+  .eq-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 14px; }
+  .eq-box { padding: 14px 16px; border-radius: 12px; border: 1px solid var(--border); background: rgba(15,23,42,0.8); }
+  .eq-formula {
+    font-family: var(--mono); font-size: clamp(11px, 1vw, 13px);
+    background: rgba(5, 8, 17, 0.85); padding: 9px 11px; border-radius: 8px;
+    border: 1px solid rgba(148,163,184,0.14); color: var(--cyan); margin: 8px 0;
+    overflow-x: auto; white-space: nowrap;
+  }
+
+  /* Slide 6: Benchmark Showdown */
+  .bench-layout { display: grid; grid-template-columns: 1.35fr 0.9fr; gap: 18px; margin-top: 12px; align-items: stretch; }
+  .bench-row {
+    display: grid; grid-template-columns: 125px 1fr 78px; align-items: center; gap: 10px;
+    margin-bottom: 9px; font-size: 12.5px;
+  }
+  .bench-bar-bg { height: 18px; background: rgba(148,163,184,0.1); border-radius: 6px; overflow: hidden; position: relative; }
+  .bench-bar-fill { height: 100%; border-radius: 6px; transition: width 0.65s var(--ease); }
+
+  /* Slide 7 & 8: Canvas Stages */
+  .canvas-stage {
+    position: relative; width: 100%; height: clamp(320px, 54vh, 490px);
+    background: rgba(8, 13, 25, 0.88); border: 1px solid var(--border);
+    border-radius: 14px; overflow: hidden; margin-top: 12px;
+  }
+  canvas.interactive { width: 100%; height: 100%; display: block; cursor: crosshair; }
+  .canvas-tooltip {
+    position: absolute; pointer-events: none; opacity: 0;
+    background: rgba(5, 8, 17, 0.95); border: 1px solid var(--cyan);
+    border-radius: 9px; padding: 8px 11px; font-family: var(--mono); font-size: 11.5px;
+    color: var(--text-0); box-shadow: 0 10px 28px rgba(0,0,0,0.55);
+    transition: opacity 0.12s ease; z-index: 10; white-space: nowrap;
+  }
+
+  /* Slide 9: Ablations */
+  .ablation-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 16px; }
+
+  /* Slide 10: Roadmap */
+  .roadmap-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 18px; }
+  .road-card {
+    padding: 18px; border-radius: 14px; border: 1px solid var(--border);
+    background: linear-gradient(160deg, rgba(17,26,46,0.85), rgba(8,13,25,0.92));
+  }
+  .road-step { font-family: var(--mono); font-size: 11px; color: var(--cyan); margin-bottom: 8px; }
+
+  /* Bottom HUD & Progress */
+  .hud {
+    position: fixed; bottom: 0; left: 0; right: 0; height: 48px; z-index: 30;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 24px;
+    background: linear-gradient(to top, rgba(5, 8, 17, 0.94), rgba(5, 8, 17, 0.4));
+    border-top: 1px solid rgba(148, 163, 184, 0.1);
+    font-family: var(--mono); font-size: 11.5px; color: var(--text-2);
+  }
+  .hud-controls { display: flex; align-items: center; gap: 8px; }
+  .hud-btn {
+    cursor: pointer; background: rgba(15, 23, 42, 0.85); color: var(--text-1);
+    border: 1px solid var(--border); border-radius: 6px; padding: 4px 9px;
+    font-family: var(--mono); font-size: 11px; transition: all 0.15s ease;
+  }
+  .hud-btn:hover, .hud-btn.on { border-color: var(--cyan); color: var(--cyan); }
+  .dots { display: flex; gap: 6px; align-items: center; }
+  .nav-dot {
+    width: 8px; height: 8px; border-radius: 999px; background: rgba(148,163,184,0.28);
+    cursor: pointer; transition: all 0.25s var(--ease);
+  }
+  .nav-dot.active { width: 24px; background: var(--cyan); box-shadow: 0 0 10px var(--cyan); }
+  .progress-line {
+    position: fixed; top: 0; left: 0; height: 3px; background: linear-gradient(90deg, var(--cyan), var(--violet));
+    z-index: 40; transition: width 0.35s var(--ease);
+  }
+
+  /* Speaker Notes Drawer */
+  .notes-drawer {
+    position: fixed; right: 20px; bottom: 58px; width: min(460px, 90vw);
+    max-height: 36vh; overflow-y: auto; z-index: 50;
+    background: rgba(7, 11, 22, 0.96); border: 1px solid var(--border-bright);
+    border-radius: 12px; padding: 14px 18px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+    transform: translateY(16px); opacity: 0; pointer-events: none;
+    transition: all 0.25s var(--ease);
+  }
+  .notes-drawer.open { transform: translateY(0); opacity: 1; pointer-events: auto; }
+  .notes-drawer h5 { font-family: var(--mono); font-size: 11px; color: var(--cyan); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.1em; }
+  .notes-drawer p { font-size: 13px; line-height: 1.55; color: var(--text-1); }
+
+  @media (max-width: 900px) {
+    .crisis-grid, .lit-layout, .funnel-grid, .bench-layout, .ablation-grid, .roadmap-grid, .eq-cards {
+      grid-template-columns: 1fr;
+    }
+    .arch-pipeline { grid-template-columns: 1fr 1fr; }
+    .hero-stats-strip { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div class="ambient-bg"></div>
+<div class="progress-line" id="progressLine" style="width: 10%;"></div>
+
+<main class="deck" id="deck">
+
+  <!-- ==================== SLIDE 1: HOOK & TITLE ==================== -->
+  <section class="slide active" data-slide="0">
+    <canvas id="heroCanvas"></canvas>
+    <div class="hero-content">
+      <div class="kicker reveal d1"><span class="dot"></span> UG-1 Dissertation &bull; DIT University &bull; 18 Dec 2026</div>
+      <h1 class="hero-title grad-cyan reveal d2">
+        Lightweight &amp; Interpretable Linux Drive Failure Prediction
+      </h1>
+      <p class="subtitle reveal d3" style="margin-top: 14px;">
+        Replacing rigid <span class="mono" style="color:var(--crimson)">smartd</span> thresholds and opaque multi-megabyte ensembles with
+        <strong style="color:var(--text-0)">Kolmogorov-Arnold Networks (KANs)</strong> on Backblaze Q1 2024 S.M.A.R.T. telemetry.
+      </p>
+      <div class="hero-meta reveal d4">
+        <span class="pill cyan">FastKAN &bull; 13.4 KB</span>
+        <span class="pill violet">BSplineKAN &bull; 14.6 KB</span>
+        <span class="pill amber">ChebyKAN &bull; 10.3 KB</span>
+        <span class="pill emerald">3 Splits + Mar. Holdout</span>
+      </div>
+      <div class="hero-stats-strip reveal d5">
+        <div class="stat-mini"><div class="val" data-count="876163">0</div><div class="lbl">Snapshots Analyzed</div></div>
+        <div class="stat-mini"><div class="val" data-count="10758">0</div><div class="lbl">Unique Drives (978 Failed)</div></div>
+        <div class="stat-mini"><div class="val" data-count="0.332" data-decimals="3">0</div><div class="lbl">Top PR-AUC (BSplineKAN)</div></div>
+        <div class="stat-mini"><div class="val" data-count="112.3" data-decimals="1" data-suffix=" µs">0</div><div class="lbl">FastKAN 1-Thread p50</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 2: THE CRISIS & FLEET SIMULATOR ==================== -->
+  <section class="slide" data-slide="1">
+    <div class="kicker reveal d1"><span class="dot"></span> 01 / The Operational Problem</div>
+    <h2 class="slide-title reveal d2">Why Static Linux <span class="mono" style="color:var(--crimson)">smartd</span> Fails in Production</h2>
+    <div class="crisis-grid">
+      <div class="reveal d3">
+        <div class="giant-num grad-crimson" id="crisisNum">4.32%</div>
+        <p style="font-size: clamp(14px, 1.35vw, 19px); color: var(--text-0); font-weight: 600; margin-top: 8px;">
+          Drive-Level False Alarm Rate (RawRule-Binary: SMART 5/197/198 &gt; 0)
+        </p>
+        <p class="subtitle" style="margin-top: 10px;">
+          Simple raw-counter rules catch 72.2% of failures but yield only
+          <strong style="color:var(--crimson)">0.117 PR-AUC</strong> and <strong style="color:var(--crimson)">5.5% full-fleet precision</strong>—violating <strong style="color:var(--emerald)">&le; 1.0% FAR</strong> datacenter SLAs by <strong>4.3&times;</strong>.
+        </p>
+        <div style="display:flex; gap:10px; margin-top:16px; flex-wrap:wrap;">
+          <span class="pill crimson">Smartd PR-AUC: 0.111</span>
+          <span class="pill amber">Real-World AFR: 2–10&times; MTTF</span>
+          <span class="pill emerald">SLA Target: FAR &le; 1.0%</span>
+        </div>
+      </div>
+
+      <div class="panel panel-cyan reveal d4">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <span class="mono" style="font-size:12px; color:var(--cyan); font-weight:700;">INTERACTIVE FLEET EVICTION SIMULATOR</span>
+          <span class="pill cyan" id="fleetSizeLabel">290,000 Drives</span>
+        </div>
+        <label style="font-size:12px; color:var(--text-2); display:block; margin-bottom:6px;">
+          Drag Datacenter Fleet Size (10k &ndash; 300k drives):
+        </label>
+        <input type="range" id="fleetSlider" min="10000" max="300000" step="10000" value="290000">
+        <div class="sim-bars">
+          <div class="sim-bar-row">
+            <div class="top"><span>Smartd-Default (5.04% FAR)</span><span id="simSmartd" style="color:var(--crimson); font-weight:700;">14,616 false evictions</span></div>
+            <div class="sim-track"><div class="sim-fill" id="barSmartd" style="width:100%; background:var(--crimson);"></div></div>
+          </div>
+          <div class="sim-bar-row">
+            <div class="top"><span>BSplineKAN (1.16% FAR, 48.2% FDR)</span><span id="simBspline" style="color:var(--violet); font-weight:700;">3,364 false evictions</span></div>
+            <div class="sim-track"><div class="sim-fill" id="barBspline" style="width:23%; background:var(--violet);"></div></div>
+          </div>
+          <div class="sim-bar-row">
+            <div class="top"><span>FastKAN (1.09% FAR, 47.0% FDR)</span><span id="simFast" style="color:var(--cyan); font-weight:700;">3,161 false evictions</span></div>
+            <div class="sim-track"><div class="sim-fill" id="barFast" style="width:21.6%; background:var(--cyan);"></div></div>
+          </div>
+          <div class="sim-bar-row">
+            <div class="top"><span>ChebyKAN (1.00% FAR, 42.9% FDR)</span><span id="simCheby" style="color:var(--emerald); font-weight:700;">2,900 false evictions</span></div>
+            <div class="sim-track"><div class="sim-fill" id="barCheby" style="width:19.8%; background:var(--emerald);"></div></div>
+          </div>
+        </div>
+        <p style="font-size:11.5px; color:var(--text-2); margin-top:12px;">
+          *Computed directly from measured Test FAR in <span class="mono">metrics_summary.csv</span> at the validation <span class="mono">thr_far1</span> operating point.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 3: LITERATURE & RESEARCH GAPS ==================== -->
+  <section class="slide" data-slide="2">
+    <div style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:12px;">
+      <div>
+        <div class="kicker reveal d1"><span class="dot"></span> 02 / Literature Synthesis (25 Verified References)</div>
+        <h2 class="slide-title reveal d2">From Threshold Rules to Kolmogorov-Arnold Networks</h2>
+      </div>
+      <div class="btn-group reveal d2" id="litFilters">
+        <button class="tab-btn active" data-cat="all">All (8 Key)</button>
+        <button class="tab-btn" data-cat="field">Linux &amp; Field</button>
+        <button class="tab-btn" data-cat="ml">Trees &amp; DL</button>
+        <button class="tab-btn" data-cat="kan">KAN Theory</button>
+      </div>
+    </div>
+
+    <div class="lit-layout reveal d3">
+      <div class="lit-table-wrap panel" style="padding:0;">
+        <table class="clean-table" id="litTable">
+          <thead>
+            <tr><th>Study</th><th>Dataset / Scope</th><th>Method</th><th>Limitation Addressed</th></tr>
+          </thead>
+          <tbody>
+            <tr data-cat="field"><td><strong>Allen (2004)</strong></td><td>Linux Kernel Block</td><td><span class="mono">smartmontools</span></td><td>Static 1D thresholds; ignores multivariate wear</td></tr>
+            <tr data-cat="field"><td><strong>Pinheiro et al. (FAST '07)</strong></td><td>&gt;100k Google Drives</td><td>Field Survival</td><td>&gt;50% failures show no SMART threshold trip</td></tr>
+            <tr data-cat="field"><td><strong>Schroeder &amp; Gibson (FAST '07)</strong></td><td>100k+ Enterprise</td><td>Hazard Analysis</td><td>Proved bathtub infant + wear-out hazard curve</td></tr>
+            <tr data-cat="ml"><td><strong>Botezatu et al. (KDD '16)</strong></td><td>Backblaze HDDs</td><td>RGF + Change-pt</td><td>Tree ensembles lack smooth physical curves</td></tr>
+            <tr data-cat="ml"><td><strong>Lu et al. (FAST '20)</strong></td><td>Backblaze + Cloud</td><td>CNN-LSTM</td><td>Requires rack/I/O context absent in <span class="mono">smartd</span></td></tr>
+            <tr data-cat="ml"><td><strong>Han et al. (IEEE TC '23)</strong></td><td>Backblaze + Alibaba</td><td>StreamDFP</td><td>Standardized 14d window; tree black-box</td></tr>
+            <tr data-cat="kan"><td><strong>Liu et al. (ICLR '25)</strong></td><td>KAN Foundations</td><td>B-Spline Edges</td><td>Unvectorized <span class="mono">pykan</span> is slow on CPU</td></tr>
+            <tr data-cat="kan"><td><strong>Li / Sidharth ('24)</strong></td><td>Tabular &amp; SciML</td><td>FastKAN / ChebyKAN</td><td>Gaussian RBF &amp; Chebyshev: 3&ndash;5&times; faster</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div>
+        <div class="rq-card">
+          <h4>RQ1 &mdash; Severe Imbalance Ranking</h4>
+          <p>Can compact KANs beat XGBoost, RandomForest, and MLPs at <span class="mono">&pi; = 1.47%</span> failure prevalence under strict <span class="mono">FAR &le; 1%</span>?</p>
+        </div>
+        <div class="rq-card">
+          <h4>RQ2 &mdash; Daemon Resource Footprint</h4>
+          <p>Can vectorized KANs stay under <span class="mono">20 KB</span> and <span class="mono">&lt; 500 µs/drive</span> on CPU—viable for a periodic Linux <span class="mono">smartd</span> plugin?</p>
+        </div>
+        <div class="rq-card" style="margin-bottom:0;">
+          <h4>RQ3 &mdash; Intrinsic Physical Curves</h4>
+          <p>Do 1D KAN edge activations autonomously recover real hardware degradation laws (bathtub &amp; thermal knees) without priors?</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 4: DATASET & LEAK-FREE PIPELINE ==================== -->
+  <section class="slide" data-slide="3">
+    <div class="kicker reveal d1"><span class="dot"></span> 03 / Leak-Free Benchmark Engineering</div>
+    <h2 class="slide-title reveal d2">Backblaze Q1 2024: Streaming Cohort &amp; Zero-Leakage Split</h2>
+
+    <div class="funnel-grid">
+      <div class="panel reveal d3">
+        <div class="mono" style="font-size:11.5px; color:var(--cyan); margin-bottom:10px;">STREAMING DATA FUNNEL (ZERO FULL-ZIP EXTRACTION)</div>
+        <div class="funnel-step">
+          <div><strong>Raw Q1 2024 Archive</strong><div style="font-size:11.5px; color:var(--text-2);">91 daily CSVs inside 959.8 MB <span class="mono">zip</span></div></div>
+          <div class="f-num">25,189,213 rows</div>
+        </div>
+        <div class="funnel-step">
+          <div><strong>10:1 Stratified Drive Cohort</strong><div style="font-size:11.5px; color:var(--text-2);">All 978 failed + 9,780 healthy drives (<span class="mono">seed=42</span>)</div></div>
+          <div class="f-num">10,758 drives</div>
+        </div>
+        <div class="funnel-step">
+          <div><strong>20 Universal Daemon Features</strong><div style="font-size:11.5px; color:var(--text-2);">14 universal SMART (&ge;96.89% cov.) + 6 7-day deltas/mean</div></div>
+          <div class="f-num">876,163 rows</div>
+        </div>
+        <div class="funnel-step" style="margin-bottom:0; border-color:rgba(52,211,153,0.4);">
+          <div><strong>Strict <span class="mono">serial_number</span> Split</strong><div style="font-size:11.5px; color:var(--emerald);">Programmatic assert: 0 overlapping drives</div></div>
+          <div class="f-num" style="color:var(--emerald);">0% leakage</div>
+        </div>
+      </div>
+
+      <div class="panel panel-cyan reveal d4" style="display:flex; flex-direction:column; justify-content:space-between;">
+        <div>
+          <div class="mono" style="font-size:11.5px; color:var(--cyan); margin-bottom:6px;">DRIVE-GROUPED 70 / 15 / 15 PARTITION</div>
+          <div class="split-bar">
+            <div class="split-seg" style="width:70%; background:var(--cyan);">TRAIN 70% (7,530)</div>
+            <div class="split-seg" style="width:15%; background:var(--violet);">VAL 15%</div>
+            <div class="split-seg" style="width:15%; background:var(--emerald);">TEST 15%</div>
+          </div>
+          <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px; font-family:var(--mono); font-size:11px; margin-top:8px;">
+            <div style="background:rgba(15,23,42,0.7); padding:8px; border-radius:8px;">
+              <div style="color:var(--cyan); font-weight:700;">Train</div>
+              <div>614,156 rows</div>
+              <div style="color:var(--text-2);">685 failed (1.49%)</div>
+            </div>
+            <div style="background:rgba(15,23,42,0.7); padding:8px; border-radius:8px;">
+              <div style="color:var(--violet); font-weight:700;">Validation</div>
+              <div>131,559 rows</div>
+              <div style="color:var(--text-2);">147 failed (1.49%)</div>
+            </div>
+            <div style="background:rgba(15,23,42,0.7); padding:8px; border-radius:8px;">
+              <div style="color:var(--emerald); font-weight:700;">Held-Out Test</div>
+              <div>130,448 rows</div>
+              <div style="color:var(--text-2);">146 failed (1.47%)</div>
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-top:14px;">
+          <div class="mono" style="font-size:11.5px; color:var(--amber); margin-bottom:6px;">PRE-FAILURE WINDOWING &amp; AMBIGUITY BUFFER</div>
+          <div class="timeline-strip">
+            <div class="tl-box" style="background:rgba(52,211,153,0.1); border-color:rgba(52,211,153,0.35);">
+              <div class="mono" style="color:var(--emerald); font-weight:700;">&lt; T_fail - 30d</div>
+              <div style="color:var(--text-1); margin-top:2px;">Target = 0 (Healthy)</div>
+            </div>
+            <div class="tl-box" style="background:rgba(251,146,60,0.12); border-color:rgba(251,146,60,0.4);">
+              <div class="mono" style="color:var(--amber); font-weight:700;">15&ndash;30d Buffer</div>
+              <div style="color:var(--text-1); margin-top:2px;">Excluded (Ambiguous)</div>
+            </div>
+            <div class="tl-box" style="background:rgba(244,63,94,0.14); border-color:rgba(244,63,94,0.45);">
+              <div class="mono" style="color:var(--crimson); font-weight:700;">[T_fail - 14d, T_fail]</div>
+              <div style="color:var(--text-1); margin-top:2px;">Target = 1 (Imminent)</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 5: ARCHITECTURE & KAN BASIS ==================== -->
+  <section class="slide" data-slide="4">
+    <div class="kicker reveal d1"><span class="dot"></span> 04 / Proposed Methodology</div>
+    <h2 class="slide-title reveal d2">KAN-Safe Preprocessing &amp; Vectorized Edge Architectures</h2>
+    <p class="subtitle reveal d2">Click any pipeline stage below to inspect why raw <span class="mono">10<sup>8</sup></span> SMART counters require bounded basis alignment.</p>
+
+    <div class="arch-pipeline reveal d3" id="archPipeline">
+      <div class="arch-node active" data-stage="0">
+        <div class="step-tag">STAGE 01</div>
+        <h4>SMART Poll</h4>
+        <p>14 raw counters + 7-day ring-buffer deltas</p>
+      </div>
+      <div class="arch-node" data-stage="1">
+        <div class="step-tag">STAGE 02</div>
+        <h4>signed_log1p</h4>
+        <p>Tames heavy-tailed 10<sup>8</sup> read/seek rates</p>
+      </div>
+      <div class="arch-node" data-stage="2">
+        <div class="step-tag">STAGE 03</div>
+        <h4>Train-Fit Scale</h4>
+        <p>StandardScaler + smooth [-3.5, 3.5] clip</p>
+      </div>
+      <div class="arch-node" data-stage="3">
+        <div class="step-tag">STAGE 04</div>
+        <h4>20 &rarr; 16 &rarr; 1 KAN</h4>
+        <p>Learnable 1D edge basis functions</p>
+      </div>
+      <div class="arch-node" data-stage="4">
+        <div class="step-tag">STAGE 05</div>
+        <h4>Val-Only SLA</h4>
+        <p>Focal loss + thr_far1 / thr_f1 daemon alert</p>
+      </div>
+    </div>
+
+    <div class="panel panel-cyan reveal d4" id="stageDetail" style="margin-top:12px; padding:12px 16px;">
+      <span class="mono" style="color:var(--cyan); font-weight:700;">STAGE 01 &mdash; SMART Poll:</span>
+      <span style="color:var(--text-1); font-size:13px;"> Polls 14 universal ATA/SATA attributes (&ge;96.89% fleet coverage) plus 6 7-day velocity features (<span class="mono">diff(7)</span> on SMART 1, 5, 7, 197, 198 &amp; <span class="mono">mean(7)</span> on Temp SMART 194) in bytes of daemon RAM.</span>
+    </div>
+
+    <div class="eq-cards reveal d5">
+      <div class="eq-box" style="border-color:rgba(167,139,250,0.35);">
+        <div style="display:flex; justify-content:space-between;"><strong style="color:var(--violet);">BSplineKAN</strong><span class="mono" style="font-size:11px; color:var(--text-2);">3,392 params</span></div>
+        <div class="eq-formula">&phi;(x) = w_b&middot;SiLU(x) + w_s&middot;&Sigma; c_i B_{i,3}(x)</div>
+        <p style="font-size:11.5px; color:var(--text-2);">Cubic B-splines on grid [-2.5, 2.5]; highest strict-SLA FDR (48.2%).</p>
+      </div>
+      <div class="eq-box" style="border-color:rgba(251,146,60,0.35);">
+        <div style="display:flex; justify-content:space-between;"><strong style="color:var(--amber);">ChebyKAN</strong><span class="mono" style="font-size:11px; color:var(--text-2);">2,384 params</span></div>
+        <div class="eq-formula">&phi;(x) = &Sigma; c_n T_n(tanh(x)), n=0..5</div>
+        <p style="font-size:11.5px; color:var(--text-2);">Orthogonal Chebyshev polynomials; smallest footprint (12.0 KB).</p>
+      </div>
+      <div class="eq-box" style="border-color:rgba(34,211,238,0.4);">
+        <div style="display:flex; justify-content:space-between;"><strong style="color:var(--cyan);">FastKAN</strong><span class="mono" style="font-size:11px; color:var(--text-2);">3,056 params</span></div>
+        <div class="eq-formula">&phi;(x) = w_b&middot;SiLU(x) + &Sigma; w_g exp(-((x-&mu;_g)/h)&sup2;)</div>
+        <p style="font-size:11.5px; color:var(--text-2);">8 Gaussian RBFs + LayerNorm; 3.8&times; faster on CPU than BSplineKAN.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 6: 3-SEED BENCHMARK SHOWDOWN ==================== -->
+  <section class="slide" data-slide="5">
+    <div style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:12px;">
+      <div>
+        <div class="kicker reveal d1"><span class="dot"></span> 05 / Empirical Benchmark (3 Seeds: 42, 123, 2026)</div>
+        <h2 class="slide-title reveal d2">Held-Out Test Detection &amp; Ranking Performance</h2>
+      </div>
+      <div class="btn-group reveal d2" id="opToggle">
+        <button class="tab-btn active" data-op="thr_far1">Strict SLA (FAR &le; 1%)</button>
+        <button class="tab-btn" data-op="thr_f1">Balanced (Val Max-F1)</button>
+      </div>
+    </div>
+
+    <div class="bench-layout reveal d3">
+      <div class="panel">
+        <div style="display:flex; justify-content:space-between; margin-bottom:10px;">
+          <span class="mono" style="font-size:12px; color:var(--cyan); font-weight:700;" id="benchChartTitle">DRIVE FAILURE DETECTION RATE (FDR %) @ FAR &le; 1%</span>
+          <span class="mono" style="font-size:11px; color:var(--text-2);">130,448 test snapshots &bull; 146 failed drives</span>
+        </div>
+        <div id="benchBars"></div>
+      </div>
+
+      <div class="panel panel-cyan" style="display:flex; flex-direction:column; justify-content:space-between;">
+        <div>
+          <div class="mono" style="font-size:12px; color:var(--cyan); font-weight:700; margin-bottom:10px;">KEY 3-SEED TAKEAWAYS</div>
+          <div style="display:flex; flex-direction:column; gap:11px; font-size:13px; color:var(--text-1); line-height:1.45;">
+            <div style="padding:10px 12px; background:rgba(34,211,238,0.08); border-left:3px solid var(--cyan); border-radius:6px;">
+              <strong style="color:var(--text-0);">#1 PR-AUC Overall:</strong> <span class="mono" style="color:var(--cyan)">FastKAN</span> achieves <strong class="mono">0.335 &plusmn; 0.019</strong>, beating XGBoost (0.304), RandomForest (0.286), and MLP-Large (0.331).
+            </div>
+            <div style="padding:10px 12px; background:rgba(167,139,250,0.08); border-left:3px solid var(--violet); border-radius:6px;">
+              <strong style="color:var(--text-0);">Strict SLA Winner (KANs):</strong> <span class="mono" style="color:var(--violet)">BSplineKAN</span> hits <strong>48.2%</strong> Drive FDR at 1.16% FAR (8.86d lead time), outperforming XGBoost (46.3%) and MLP-Large (37.7%).
+            </div>
+            <div style="padding:10px 12px; background:rgba(52,211,153,0.08); border-left:3px solid var(--emerald); border-radius:6px;">
+              <strong style="color:var(--text-0);">Max-F1 Regime:</strong> <span class="mono" style="color:var(--emerald)">FastKAN</span> surges to <strong>61.2% &plusmn; 4.8%</strong> Drive FDR (68.3% Drive F1, 9.65d lead), beating RF (57.1%) and XGBoost (57.5%).
+            </div>
+          </div>
+        </div>
+        <div style="font-family:var(--mono); font-size:11px; color:var(--text-2); margin-top:10px;">
+          Note: Smartd-Default is excluded from SLA winner (5.04% FAR violates &le;1% SLA; PR-AUC 0.111).
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 7: INTERACTIVE SYSTEMS PARETO ==================== -->
+  <section class="slide" data-slide="6">
+    <div style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:12px;">
+      <div>
+        <div class="kicker reveal d1"><span class="dot"></span> 06 / Systems Efficiency Frontier</div>
+        <h2 class="slide-title reveal d2">Daemon Footprint vs. CPU Latency vs. PR-AUC</h2>
+      </div>
+      <div class="reveal d2" style="display:flex; gap:8px; flex-wrap:wrap;">
+        <span class="pill cyan">438&times; Smaller than RF</span>
+        <span class="pill emerald">226&times; Faster than RF</span>
+        <span class="pill violet">18&times; Smaller than XGBoost</span>
+      </div>
+    </div>
+    <p class="subtitle reveal d2" style="font-size:13px;">
+      Hover any model bubble on the log-log Pareto frontier (bottom-left = ideal Linux <span class="mono">smartd</span> daemon zone; bubble size = Test PR-AUC).
+    </p>
+    <div class="canvas-stage reveal d3">
+      <canvas id="paretoCanvas" class="interactive"></canvas>
+      <div class="canvas-tooltip" id="paretoTip"></div>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 8: INTERACTIVE KAN CURVE LAB ==================== -->
+  <section class="slide" data-slide="7">
+    <div style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:10px;">
+      <div>
+        <div class="kicker reveal d1"><span class="dot"></span> 07 / Intrinsic Physical Interpretability</div>
+        <h2 class="slide-title reveal d2">Extracted 1D KAN Sensor Risk Curves (Seed 42)</h2>
+      </div>
+      <div class="btn-group reveal d2" id="sensorTabs">
+        <button class="tab-btn active" data-sensor="smart_9_raw">SMART 9: Bathtub Curve</button>
+        <button class="tab-btn" data-sensor="smart_194_raw">SMART 194: Thermal Knee</button>
+        <button class="tab-btn" data-sensor="smart_5_raw">SMART 5: Reallocated</button>
+        <button class="tab-btn" data-sensor="smart_197_raw">SMART 197: Pending</button>
+      </div>
+    </div>
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px; flex-wrap:wrap; gap:8px;" class="reveal d2">
+      <p id="sensorInsight" style="font-size:13px; color:var(--text-1);">
+        Autonomously recovers the classic USENIX FAST '07 bathtub curve: elevated infant mortality (0h), stable plateau (~10k h), and wear-out rise (&gt;25k h).
+      </p>
+      <div style="display:flex; gap:10px; font-family:var(--mono); font-size:11.5px;">
+        <span style="color:var(--cyan);">&#9679; FastKAN</span>
+        <span style="color:var(--violet);">&#9679; BSplineKAN</span>
+        <span style="color:var(--amber);">&#9679; ChebyKAN</span>
+      </div>
+    </div>
+    <div class="canvas-stage reveal d3" style="height: clamp(300px, 50vh, 450px);">
+      <canvas id="curveCanvas" class="interactive"></canvas>
+      <div class="canvas-tooltip" id="curveTip"></div>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 9: ABLATIONS & COMPACTNESS PARADOX ==================== -->
+  <section class="slide" data-slide="8">
+    <div class="kicker reveal d1"><span class="dot"></span> 08 / Ablation Studies (Seed 42)</div>
+    <h2 class="slide-title reveal d2">Why Loss Calibration &amp; Compact Width Matter</h2>
+
+    <div class="ablation-grid">
+      <div class="panel panel-cyan reveal d3">
+        <div class="mono" style="font-size:12px; color:var(--cyan); font-weight:700; margin-bottom:10px;">ABLATION 1: IMBALANCE LOSS @ FAR &le; 1%</div>
+        <table class="clean-table">
+          <thead><tr><th>Model + Loss</th><th>PR-AUC</th><th>Drive FDR</th><th>Drive FAR</th></tr></thead>
+          <tbody>
+            <tr><td><strong>FastKAN + WeightedBCE</strong></td><td>0.3246</td><td style="color:var(--cyan); font-weight:700;">51.37%</td><td>1.09%</td></tr>
+            <tr><td>ChebyKAN + BCE</td><td style="color:var(--emerald); font-weight:700;">0.3390</td><td>46.58%</td><td>0.95%</td></tr>
+            <tr><td>ChebyKAN + WeightedBCE</td><td>0.3082</td><td>45.21%</td><td>1.23%</td></tr>
+            <tr><td>ChebyKAN + Focal (&gamma;=1)</td><td>0.3242</td><td>43.84%</td><td>1.02%</td></tr>
+            <tr><td>FastKAN + Focal (&gamma;=2)</td><td>0.3147</td><td style="color:var(--crimson);">40.41%</td><td>1.23%</td></tr>
+            <tr><td>ChebyKAN + Focal (&gamma;=2)</td><td>0.2905</td><td style="color:var(--crimson);">36.99%</td><td>1.02%</td></tr>
+          </tbody>
+        </table>
+        <p style="font-size:12px; color:var(--text-2); margin-top:10px;">
+          <strong style="color:var(--text-0);">Insight:</strong> Aggressive Focal (&gamma;=2) over-suppresses confident positives near the strict FAR&le;1% tail; WeightedBCE lifts FastKAN to <strong>51.37% FDR</strong>.
+        </p>
+      </div>
+
+      <div class="panel reveal d4" style="border-color:rgba(167,139,250,0.35);">
+        <div class="mono" style="font-size:12px; color:var(--violet); font-weight:700; margin-bottom:10px;">ABLATION 2: THE COMPACTNESS PARADOX (WIDTH H)</div>
+        <div style="display:flex; flex-direction:column; gap:12px; margin-top:6px;">
+          <div>
+            <div style="display:flex; justify-content:space-between; font-family:var(--mono); font-size:12px; margin-bottom:4px;">
+              <span>ChebyKAN H=8 (1,192 params)</span><span style="color:var(--emerald); font-weight:700;">PR-AUC 0.3255 &bull; FDR 45.89%</span>
+            </div>
+            <div class="sim-track"><div class="sim-fill" style="width:92%; background:var(--emerald);"></div></div>
+          </div>
+          <div>
+            <div style="display:flex; justify-content:space-between; font-family:var(--mono); font-size:12px; margin-bottom:4px;">
+              <span>ChebyKAN H=16 (2,384 params)</span><span style="color:var(--cyan); font-weight:700;">PR-AUC 0.2971 &bull; FDR 43.84%</span>
+            </div>
+            <div class="sim-track"><div class="sim-fill" style="width:76%; background:var(--cyan);"></div></div>
+          </div>
+          <div>
+            <div style="display:flex; justify-content:space-between; font-family:var(--mono); font-size:12px; margin-bottom:4px;">
+              <span>ChebyKAN H=32 (4,768 params)</span><span style="color:var(--crimson); font-weight:700;">PR-AUC 0.2699 &bull; FDR 42.47%</span>
+            </div>
+            <div class="sim-track"><div class="sim-fill" style="width:58%; background:var(--crimson);"></div></div>
+          </div>
+        </div>
+        <div style="margin-top:16px; padding:12px; background:rgba(167,139,250,0.08); border-radius:10px; border:1px solid rgba(167,139,250,0.25);">
+          <strong style="color:var(--violet); font-size:13px;">Why Smaller Wins on 1.47% Prevalence:</strong>
+          <p style="font-size:12.5px; color:var(--text-1); margin-top:4px; line-height:1.45;">
+            Wide KANs (H=32) memorize rare failure noise. Narrow KANs act as an implicit regularizer—maximizing generalization while shrinking daemon RAM even further.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 10: UG-2 ROADMAP & FINALE ==================== -->
+  <section class="slide" data-slide="9">
+    <div class="kicker reveal d1"><span class="dot"></span> 09 / Conclusion &amp; UG-2 Future Roadmap</div>
+    <h2 class="slide-title reveal d2">From Reproducible Benchmark to Live Linux Kernel Daemon</h2>
+    <p class="subtitle reveal d2">
+      UG-1 delivered a zero-leakage 876k-snapshot benchmark, 3-seed verification, and 10-page IEEE LaTeX report. UG-2 takes FastKAN into production Linux storage stacks.
+    </p>
+
+    <div class="roadmap-grid reveal d3">
+      <div class="road-card">
+        <div class="road-step">PHASE 01 &bull; USERSPACE DAEMON</div>
+        <h3 style="font-size:17px; margin-bottom:8px; color:var(--cyan);">C/C++ <span class="mono">smartd</span> Plugin</h3>
+        <p style="font-size:13px; color:var(--text-1); line-height:1.5;">
+          Export FastKAN's 15.1 KB weights and 7-day ring-buffer preprocessor into a zero-Python C++ shared library triggered by <span class="mono">smartd -M exec</span>.
+        </p>
+      </div>
+      <div class="road-card">
+        <div class="road-step">PHASE 02 &bull; HARDWARE EXPANSION</div>
+        <h3 style="font-size:17px; margin-bottom:8px; color:var(--violet);">NVMe SSD Wear Telemetry</h3>
+        <p style="font-size:13px; color:var(--text-1); line-height:1.5;">
+          Extend beyond ATA/SATA HDDs to NVMe health logs (media errors, spare capacity, thermal throttling, percentage used) across heterogeneous fleets.
+        </p>
+      </div>
+      <div class="road-card">
+        <div class="road-step">PHASE 03 &bull; ADAPTIVE FLEETS</div>
+        <h3 style="font-size:17px; margin-bottom:8px; color:var(--emerald);">Online Concept-Drift</h3>
+        <p style="font-size:13px; color:var(--text-1); line-height:1.5;">
+          Combine FastKAN's localized RBF updates with sliding-window multi-quarter Backblaze retraining to adapt to new drive firmware revisions.
+        </p>
+      </div>
+    </div>
+
+    <div class="panel reveal d4" style="margin-top:18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+      <div style="display:flex; gap:10px; flex-wrap:wrap;">
+        <span class="pill emerald">&#10003; 10-Page IEEE LaTeX Report</span>
+        <span class="pill cyan">&#10003; 25 Verified Citations</span>
+        <span class="pill violet">&#10003; Fixed Seeds &amp; Reproducible Scripts</span>
+      </div>
+      <button class="tab-btn active" id="restartBtn">&#8634; Replay Presentation</button>
+    </div>
+  </section>
+
+</main>
+
+<!-- Bottom HUD -->
+<footer class="hud">
+  <div style="display:flex; align-items:center; gap:10px;">
+    <span style="color:var(--cyan); font-weight:700;">KAN-SMART</span>
+    <span id="slideCounter">01 / 10</span>
+  </div>
+  <div class="dots" id="dots"></div>
+  <div class="hud-controls">
+    <button class="hud-btn" id="prevBtn" title="Previous (Left / Shift+Space)">&larr;</button>
+    <button class="hud-btn" id="nextBtn" title="Next (Right / Space)">&rarr;</button>
+    <button class="hud-btn" id="autoBtn" title="Auto-play (A)">AUTO</button>
+    <button class="hud-btn" id="notesBtn" title="Speaker Notes (N)">NOTES</button>
+    <button class="hud-btn" id="fsBtn" title="Fullscreen (F)">FS</button>
+  </div>
+</footer>
+
+<!-- Speaker Notes Drawer -->
+<aside class="notes-drawer" id="notesDrawer">
+  <h5 id="notesTitle">Speaker Notes &mdash; Slide 1</h5>
+  <p id="notesBody"></p>
+</aside>
+
+<script>
+(() => {
+  // ==================== SPEAKER NOTES ====================
+  const NOTES = [
+    "Welcome to my UG-1 Dissertation presentation. Today I show how compact Kolmogorov-Arnold Networks replace brittle Linux smartd thresholds and heavy tree ensembles with a 15.1 KB, 262-microsecond model that also reveals physical hardware degradation curves.",
+    "Start with the operational pain point: default Linux smartd uses static single-attribute cutoffs. On Backblaze Q1 2024, it triggers a 5.04% false alarm rate—over 14,600 unnecessary drive evictions per quarter in a 290k-drive fleet. Use the slider to show how FastKAN and ChebyKAN cut false alarms by ~5x under the <=1% SLA.",
+    "Across 25 surveyed papers—from Google's FAST '07 field studies to StreamDFP and ICLR '25 KANs—we identified three clear gaps: severe 1.47% imbalance ranking, sub-20 KB daemon efficiency, and human-auditable 1D physical risk curves.",
+    "We streamed 25.19 million raw rows directly from the 959.8 MB Q1 2024 zip without full extraction, built a 10:1 cohort of 10,758 drives, engineered 20 universal daemon features, dropped the 15-30 day ambiguity buffer, and enforced zero overlapping serial numbers across train, val, and test.",
+    "Why did we build signed_log1p plus StandardScaler plus [-3.5, 3.5] clipping? Because raw SMART counters span 0 to 10^8, which would saturate Chebyshev tanh or escape B-spline knot grids. Click each stage to walk the panel through BSplineKAN, ChebyKAN, and FastKAN.",
+    "Here are our 3-seed held-out test results. Toggle between Strict SLA (FAR <= 1%) and Balanced Max-F1: FastKAN leads overall PR-AUC at 0.335 and hits 61.2% Drive FDR at Max-F1, while BSplineKAN achieves 48.2% Drive FDR under strict SLA.",
+    "Look at the systems Pareto frontier on log-log axes. FastKAN sits in the bottom-left daemon sweet spot: 15.1 KB and 262.6 microseconds per drive—438x smaller and 226x faster than RandomForest, and 18x smaller than XGBoost.",
+    "This is the standout scientific result: without any physics equations in the loss, all three KANs autonomously rediscover the USENIX FAST '07 bathtub wear-out curve on SMART 9 and the >40°C thermal degradation knee on SMART 194. Click the tabs and hover to inspect exact risk percentages.",
+    "Two ablations explain why our setup works: WeightedBCE lifts FastKAN to 51.37% Drive FDR under strict SLA whereas Focal gamma=2 over-suppresses positives; and narrower ChebyKAN (H=8, 1,192 params) beats H=32 by avoiding overfitting on rare failures.",
+    "In UG-2, we will port FastKAN's 15.1 KB weights into a zero-Python C++ smartd plugin, expand to NVMe SSD wear logs, and add sliding-window online concept-drift retraining. Thank you—I am ready for questions."
+  ];
+
+  // ==================== SLIDE CONTROLLER ====================
+  const slides = Array.from(document.querySelectorAll('.slide'));
+  const total = slides.length;
+  let current = 0;
+  let autoTimer = null;
+
+  const dotsEl = document.getElementById('dots');
+  const counterEl = document.getElementById('slideCounter');
+  const progressEl = document.getElementById('progressLine');
+  const notesDrawer = document.getElementById('notesDrawer');
+  const notesTitle = document.getElementById('notesTitle');
+  const notesBody = document.getElementById('notesBody');
+
+  slides.forEach((_, i) => {
+    const d = document.createElement('div');
+    d.className = 'nav-dot' + (i === 0 ? ' active' : '');
+    d.title = `Slide ${i + 1}`;
+    d.onclick = () => goTo(i);
+    dotsEl.appendChild(d);
+  });
+
+  function updateNotes() {
+    notesTitle.textContent = `Speaker Notes — Slide ${current + 1} / ${total}`;
+    notesBody.textContent = NOTES[current];
+  }
+
+  function animateCounters(slide) {
+    slide.querySelectorAll('[data-count]').forEach(el => {
+      const target = parseFloat(el.dataset.count);
+      const dec = parseInt(el.dataset.decimals || '0', 10);
+      const suffix = el.dataset.suffix || '';
+      const start = performance.now();
+      const dur = 850;
+      function step(now) {
+        const t = Math.min(1, (now - start) / dur);
+        const eased = 1 - Math.pow(1 - t, 3);
+        const val = target * eased;
+        el.textContent = (dec > 0 ? val.toFixed(dec) : Math.round(val).toLocaleString()) + suffix;
+        if (t < 1) requestAnimationFrame(step);
+      }
+      requestAnimationFrame(step);
+    });
+  }
+
+  function goTo(idx) {
+    const next = (idx + total) % total;
+    if (next === current) return;
+    const dir = next > current ? 1 : -1;
+    slides[current].classList.remove('active');
+    slides[current].classList.add(dir > 0 ? 'exit-left' : 'exit-right');
+    const prevEl = slides[current];
+    setTimeout(() => prevEl.classList.remove('exit-left', 'exit-right'), 560);
+
+    current = next;
+    slides[current].classList.add('active');
+    Array.from(dotsEl.children).forEach((d, i) => d.classList.toggle('active', i === current));
+    counterEl.textContent = `${String(current + 1).padStart(2, '0')} / ${total}`;
+    progressEl.style.width = `${((current + 1) / total) * 100}%`;
+    updateNotes();
+    animateCounters(slides[current]);
+
+    if (current === 5) renderBenchBars();
+    if (current === 6) requestAnimationFrame(drawPareto);
+    if (current === 7) requestAnimationFrame(drawCurves);
+  }
+
+  document.getElementById('prevBtn').onclick = () => goTo(current - 1);
+  document.getElementById('nextBtn').onclick = () => goTo(current + 1);
+  document.getElementById('restartBtn').onclick = () => goTo(0);
+
+  const autoBtn = document.getElementById('autoBtn');
+  function toggleAuto() {
+    if (autoTimer) {
+      clearInterval(autoTimer); autoTimer = null; autoBtn.classList.remove('on');
+    } else {
+      autoBtn.classList.add('on');
+      autoTimer = setInterval(() => goTo(current + 1), 7000);
+    }
+  }
+  autoBtn.onclick = toggleAuto;
+
+  const notesBtn = document.getElementById('notesBtn');
+  function toggleNotes() {
+    notesDrawer.classList.toggle('open');
+    notesBtn.classList.toggle('on', notesDrawer.classList.contains('open'));
+  }
+  notesBtn.onclick = toggleNotes;
+
+  function toggleFS() {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+    else document.exitFullscreen?.();
+  }
+  document.getElementById('fsBtn').onclick = toggleFS;
+
+  window.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'ArrowRight' || (e.key === ' ' && !e.shiftKey)) { e.preventDefault(); goTo(current + 1); }
+    else if (e.key === 'ArrowLeft' || (e.key === ' ' && e.shiftKey)) { e.preventDefault(); goTo(current - 1); }
+    else if (e.key.toLowerCase() === 'a') toggleAuto();
+    else if (e.key.toLowerCase() === 'n') toggleNotes();
+    else if (e.key.toLowerCase() === 'f') toggleFS();
+  });
+
+  // ==================== SLIDE 1: HERO TELEMETRY-TO-SPLINE CANVAS ====================
+  const heroCanvas = document.getElementById('heroCanvas');
+  const hctx = heroCanvas.getContext('2d');
+  let particles = [];
+  function resizeHero() {
+    const dpr = window.devicePixelRatio || 1;
+    heroCanvas.width = heroCanvas.clientWidth * dpr;
+    heroCanvas.height = heroCanvas.clientHeight * dpr;
+    hctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    particles = Array.from({ length: 56 }, (_, i) => ({
+      x: Math.random() * heroCanvas.clientWidth,
+      y: Math.random() * heroCanvas.clientHeight,
+      vx: 0.4 + Math.random() * 0.9,
+      size: 1.5 + Math.random() * 2.2,
+      phase: i * 0.35
+    }));
+  }
+  resizeHero();
+
+  function animHero(t) {
+    if (current === 0) {
+      const w = heroCanvas.clientWidth, h = heroCanvas.clientHeight;
+      hctx.clearRect(0, 0, w, h);
+      const time = t * 0.0012;
+
+      // Flowing spline waves on the right side
+      for (let k = 0; k < 3; k++) {
+        hctx.beginPath();
+        const colors = ['rgba(34,211,238,0.22)', 'rgba(167,139,250,0.18)', 'rgba(251,146,60,0.13)'];
+        hctx.strokeStyle = colors[k];
+        hctx.lineWidth = 2.2;
+        for (let x = 0; x <= w; x += 12) {
+          const nx = x / w;
+          const y = h * (0.58 + k * 0.06) + Math.sin(nx * 6 + time + k * 1.1) * (34 + k * 12) * Math.sin(nx * Math.PI);
+          if (x === 0) hctx.moveTo(x, y); else hctx.lineTo(x, y);
+        }
+        hctx.stroke();
+      }
+
+      // Telemetry particles
+      particles.forEach(p => {
+        p.x += p.vx;
+        if (p.x > w + 10) p.x = -10;
+        const py = p.y + Math.sin(time * 1.5 + p.phase) * 10;
+        hctx.fillStyle = 'rgba(34,211,238,0.35)';
+        hctx.beginPath();
+        hctx.arc(p.x, py, p.size, 0, Math.PI * 2);
+        hctx.fill();
+      });
+    }
+    requestAnimationFrame(animHero);
+  }
+  requestAnimationFrame(animHero);
+
+  // ==================== SLIDE 2: FLEET SIMULATOR ====================
+  const fleetSlider = document.getElementById('fleetSlider');
+  function updateFleetSim() {
+    const n = parseInt(fleetSlider.value, 10);
+    document.getElementById('fleetSizeLabel').textContent = `${n.toLocaleString()} Drives`;
+    const cSmartd = Math.round(n * 0.050409);
+    const cBspline = Math.round(n * 0.011580);
+    const cFast = Math.round(n * 0.010899);
+    const cCheby = Math.round(n * 0.009991);
+    document.getElementById('simSmartd').textContent = `${cSmartd.toLocaleString()} false evictions`;
+    document.getElementById('simBspline').textContent = `${cBspline.toLocaleString()} false evictions`;
+    document.getElementById('simFast').textContent = `${cFast.toLocaleString()} false evictions`;
+    document.getElementById('simCheby').textContent = `${cCheby.toLocaleString()} false evictions`;
+    document.getElementById('barSmartd').style.width = '100%';
+    document.getElementById('barBspline').style.width = `${(cBspline / cSmartd) * 100}%`;
+    document.getElementById('barFast').style.width = `${(cFast / cSmartd) * 100}%`;
+    document.getElementById('barCheby').style.width = `${(cCheby / cSmartd) * 100}%`;
+  }
+  fleetSlider.addEventListener('input', updateFleetSim);
+  updateFleetSim();
+
+  // ==================== SLIDE 3: LITERATURE FILTER ====================
+  document.getElementById('litFilters').addEventListener('click', e => {
+    const btn = e.target.closest('.tab-btn');
+    if (!btn) return;
+    document.querySelectorAll('#litFilters .tab-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    const cat = btn.dataset.cat;
+    document.querySelectorAll('#litTable tbody tr').forEach(tr => {
+      tr.style.display = (cat === 'all' || tr.dataset.cat === cat) ? '' : 'none';
+    });
+  });
+
+  // ==================== SLIDE 5: ARCHITECTURE INTERACTIVE STAGE ====================
+  const STAGE_INFO = [
+    `<span class="mono" style="color:var(--cyan); font-weight:700;">STAGE 01 &mdash; SMART Poll:</span> Polls 14 universal ATA/SATA attributes (&ge;96.89% fleet coverage) plus 6 7-day velocity features (<span class="mono">diff(7)</span> on SMART 1, 5, 7, 197, 198 &amp; <span class="mono">mean(7)</span> on Temp SMART 194) in bytes of daemon RAM.`,
+    `<span class="mono" style="color:var(--cyan); font-weight:700;">STAGE 02 &mdash; signed_log1p(x):</span> Applies <span class="mono">sign(x) &middot; log1p(|x|)</span> to compress heavy-tailed 10<sup>8</sup> read/seek error counters while preserving negative 7-day rolling deltas.`,
+    `<span class="mono" style="color:var(--cyan); font-weight:700;">STAGE 03 &mdash; Train-Fit Scale &amp; Clip:</span> Median imputation and <span class="mono">StandardScaler</span> fit strictly on Train, followed by smooth <span class="mono">[-3.5, 3.5]</span> clipping so inputs never escape B-spline knot grids or saturate <span class="mono">tanh(x)</span>.`,
+    `<span class="mono" style="color:var(--cyan); font-weight:700;">STAGE 04 &mdash; 20 &rarr; 16 &rarr; 1 KAN:</span> Vectorized PyTorch layers replace fixed ReLU activations with learnable 1D univariate basis curves on edges (~2,384 to 3,392 total parameters).`,
+    `<span class="mono" style="color:var(--cyan); font-weight:700;">STAGE 05 &mdash; Val-Only SLA Thresholding:</span> Trained with <span class="mono">BinaryFocalLoss(&alpha;=0.75, &gamma;=2.0)</span>; thresholds <span class="mono">thr_far1</span> and <span class="mono">thr_f1</span> are locked strictly on Validation before held-out Test evaluation.`
+  ];
+  document.getElementById('archPipeline').addEventListener('click', e => {
+    const node = e.target.closest('.arch-node');
+    if (!node) return;
+    document.querySelectorAll('.arch-node').forEach(n => n.classList.remove('active'));
+    node.classList.add('active');
+    document.getElementById('stageDetail').innerHTML = STAGE_INFO[parseInt(node.dataset.stage, 10)];
+  });
+
+  // ==================== SLIDE 6: BENCHMARK SHOWDOWN ====================
+  const BENCH_DATA = {
+    thr_far1: [
+      { name: 'RawRule-Sum',  fdr: 48.5, far: '0.77%', pr: '0.301', color: '#94a3b8' },
+      { name: 'XGBoost',      fdr: 46.5, far: '0.98%', pr: '0.309', color: '#64748b' },
+      { name: 'ChebyKAN',     fdr: 46.5, far: '0.84%', pr: '0.317', color: '#fb923c' },
+      { name: 'RF-Small',     fdr: 46.1, far: '1.43%', pr: '0.299', color: '#475569' },
+      { name: 'RandomForest', fdr: 45.8, far: '1.64%', pr: '0.288', color: '#64748b' },
+      { name: 'BSplineKAN',   fdr: 44.9, far: '1.07%', pr: '0.332', color: '#a78bfa' },
+      { name: 'MLP-Large',    fdr: 44.7, far: '1.02%', pr: '0.321', color: '#334155' },
+      { name: 'FastKAN',      fdr: 43.3, far: '1.14%', pr: '0.324', color: '#22d3ee' },
+      { name: 'LogReg',       fdr: 41.0, far: '0.86%', pr: '0.287', color: '#475569' },
+      { name: 'MLP-Matched',  fdr: 39.2, far: '1.16%', pr: '0.320', color: '#475569' }
+    ],
+    thr_f1: [
+      { name: 'ChebyKAN',     fdr: 62.4, far: '1.86%', pr: '0.317', color: '#fb923c' },
+      { name: 'FastKAN',      fdr: 62.0, far: '1.86%', pr: '0.324', color: '#22d3ee' },
+      { name: 'RandomForest', fdr: 62.0, far: '2.07%', pr: '0.288', color: '#64748b' },
+      { name: 'RF-Small',     fdr: 60.4, far: '1.66%', pr: '0.299', color: '#475569' },
+      { name: 'MLP-Matched',  fdr: 59.0, far: '1.45%', pr: '0.320', color: '#64748b' },
+      { name: 'MLP-Large',    fdr: 59.0, far: '1.59%', pr: '0.321', color: '#475569' },
+      { name: 'BSplineKAN',   fdr: 58.6, far: '1.57%', pr: '0.332', color: '#a78bfa' },
+      { name: 'XGBoost',      fdr: 57.9, far: '1.45%', pr: '0.309', color: '#94a3b8' },
+      { name: 'RawRule-Sum',  fdr: 53.3, far: '1.41%', pr: '0.301', color: '#94a3b8' },
+      { name: 'LogReg',       fdr: 53.3, far: '1.48%', pr: '0.287', color: '#475569' }
+    ]
+  };
+  let activeOp = 'thr_far1';
+
+  function renderBenchBars() {
+    const container = document.getElementById('benchBars');
+    const rows = BENCH_DATA[activeOp];
+    document.getElementById('benchChartTitle').textContent =
+      activeOp === 'thr_far1'
+        ? 'DRIVE FAILURE DETECTION RATE (FDR %) @ FAR <= 1% SLA'
+        : 'DRIVE FAILURE DETECTION RATE (FDR %) @ BALANCED MAX-F1';
+    container.innerHTML = rows.map(r => `
+      <div class="bench-row">
+        <div class="mono" style="font-weight:${r.name.includes('KAN') ? '700' : '500'}; color:${r.name.includes('KAN') ? '#f8fafc' : '#94a3b8'}">${r.name}</div>
+        <div class="bench-bar-bg">
+          <div class="bench-bar-fill" style="width:${(r.fdr / 70) * 100}%; background:${r.color};"></div>
+        </div>
+        <div class="mono" style="text-align:right; color:${r.name.includes('KAN') ? r.color : '#cbd5e1'}; font-weight:700;">${r.fdr.toFixed(1)}%</div>
+      </div>
+    `).join('');
+  }
+  document.getElementById('opToggle').addEventListener('click', e => {
+    const btn = e.target.closest('.tab-btn');
+    if (!btn) return;
+    document.querySelectorAll('#opToggle .tab-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    activeOp = btn.dataset.op;
+    renderBenchBars();
+  });
+  renderBenchBars();
+
+  // ==================== SLIDE 7: PARETO FRONTIER CANVAS ====================
+  const PARETO_PTS = [
+    { name: 'ChebyKAN',     kb: 10.3,   us: 167.8,   pr: 0.317, color: '#fb923c' },
+    { name: 'FastKAN',      kb: 13.4,   us: 112.3,   pr: 0.324, color: '#22d3ee' },
+    { name: 'BSplineKAN',   kb: 14.6,   us: 384.6,   pr: 0.332, color: '#a78bfa' },
+    { name: 'MLP-Matched',  kb: 15.7,   us: 97.5,    pr: 0.320, color: '#94a3b8' },
+    { name: 'XGBoost',      kb: 22.3,   us: 213.9,   pr: 0.309, color: '#34d399' },
+    { name: 'MLP-Large',    kb: 52.0,   us: 135.8,   pr: 0.321, color: '#64748b' },
+    { name: 'RF-Small',     kb: 189.6,  us: 1878.4,  pr: 0.299, color: '#f59e0b' },
+    { name: 'RandomForest', kb: 6122.2, us: 18088.7, pr: 0.288, color: '#f43f5e' }
+  ];
+  const pCanvas = document.getElementById('paretoCanvas');
+  const pCtx = pCanvas.getContext('2d');
+  const pTip = document.getElementById('paretoTip');
+  let pScreenPts = [];
+
+  function drawPareto() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = pCanvas.clientWidth, h = pCanvas.clientHeight;
+    if (!w || !h) return;
+    pCanvas.width = w * dpr; pCanvas.height = h * dpr;
+    pCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    pCtx.clearRect(0, 0, w, h);
+
+    const pad = { l: 74, r: 42, t: 32, b: 48 };
+    const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+    const minX = Math.log10(8), maxX = Math.log10(10000);
+    const minY = Math.log10(60), maxY = Math.log10(90000);
+
+    const toX = kb => pad.l + ((Math.log10(kb) - minX) / (maxX - minX)) * pw;
+    const toY = us => pad.t + ph - ((Math.log10(us) - minY) / (maxY - minY)) * ph;
+
+    // Ideal daemon zone highlight
+    const zx = toX(25), zy = toY(1200);
+    pCtx.fillStyle = 'rgba(34, 211, 238, 0.06)';
+    pCtx.fillRect(pad.l, zy, zx - pad.l, pad.t + ph - zy);
+    pCtx.strokeStyle = 'rgba(34, 211, 238, 0.25)';
+    pCtx.setLineDash([5, 5]);
+    pCtx.strokeRect(pad.l, zy, zx - pad.l, pad.t + ph - zy);
+    pCtx.setLineDash([]);
+    pCtx.fillStyle = 'rgba(34, 211, 238, 0.7)';
+    pCtx.font = '600 11px monospace';
+    pCtx.fillText('IDEAL LINUX DAEMON ZONE (<25 KB, <1.2 ms)', pad.l + 10, pad.t + ph - 10);
+
+    // Gridlines
+    pCtx.strokeStyle = 'rgba(148,163,184,0.12)';
+    pCtx.fillStyle = '#7c8ea6';
+    pCtx.font = '11px monospace';
+    [10, 100, 1000, 10000].forEach(v => {
+      const x = toX(v);
+      pCtx.beginPath(); pCtx.moveTo(x, pad.t); pCtx.lineTo(x, pad.t + ph); pCtx.stroke();
+      pCtx.fillText(`${v} KB`, x - 16, pad.t + ph + 18);
+    });
+    [100, 1000, 10000, 60000].forEach(v => {
+      const y = toY(v);
+      pCtx.beginPath(); pCtx.moveTo(pad.l, y); pCtx.lineTo(pad.l + pw, y); pCtx.stroke();
+      pCtx.fillText(v >= 1000 ? `${v/1000} ms` : `${v} µs`, 12, y + 4);
+    });
+
+    pCtx.fillStyle = '#cbd5e1';
+    pCtx.fillText('Serialized Model Size (KB, log scale)', pad.l + pw / 2 - 120, h - 8);
+
+    pScreenPts = PARETO_PTS.map(pt => {
+      const cx = toX(pt.kb), cy = toY(pt.us);
+      const r = 10 + (pt.pr - 0.27) * 240;
+      pCtx.beginPath();
+      pCtx.arc(cx, cy, r, 0, Math.PI * 2);
+      pCtx.fillStyle = pt.color + '33';
+      pCtx.fill();
+      pCtx.lineWidth = 2.2;
+      pCtx.strokeStyle = pt.color;
+      pCtx.stroke();
+
+      pCtx.fillStyle = '#f8fafc';
+      pCtx.font = '700 11.5px sans-serif';
+      const lx = pt.name === 'RandomForest' ? cx - 95 : cx + r + 7;
+      pCtx.fillText(`${pt.name} (${pt.pr.toFixed(3)})`, lx, cy + 4);
+      return { ...pt, cx, cy, r };
+    });
+  }
+
+  pCanvas.addEventListener('mousemove', e => {
+    const rect = pCanvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const hit = pScreenPts.find(p => Math.hypot(mx - p.cx, my - p.cy) <= p.r + 6);
+    if (hit) {
+      pTip.style.opacity = '1';
+      pTip.style.left = `${Math.min(rect.width - 190, hit.cx + 14)}px`;
+      pTip.style.top = `${Math.max(10, hit.cy - 44)}px`;
+      pTip.innerHTML = `<strong style="color:${hit.color}">${hit.name}</strong><br>Size: ${hit.kb} KB<br>Latency: ${hit.us} µs<br>PR-AUC: ${hit.pr.toFixed(3)}`;
+    } else {
+      pTip.style.opacity = '0';
+    }
+  });
+
+  // ==================== SLIDE 8: KAN 1D CURVES CANVAS (REAL EXTRACTED DATA) ====================
+  const CURVE_DATA = {
+    smart_9_raw: {
+      unit: 'Power-On Hours (SMART 9)',
+      insight: "Autonomously recovers the classic USENIX FAST '07 bathtub curve: elevated infant mortality (0h), stable plateau (~10k h), and wear-out rise (>25k h).",
+      x: [0, 2500, 5000, 7500, 10000, 12500, 15000, 17500, 20000, 22500, 25000, 27500, 30000, 32500, 35000, 37500, 40000, 42500, 45000, 47500, 50000, 52500, 55000, 57500, 60000],
+      FastKAN:    [18.3, 16.18, 13.61, 13.74, 13.7, 13.68, 13.92, 14.43, 15.14, 15.96, 16.77, 17.49, 18.07, 18.51, 18.82, 18.99, 19.06, 19.02, 18.89, 18.69, 18.42, 18.12, 17.79, 17.44, 17.09],
+      BSplineKAN: [25.43, 18.54, 16.67, 16.07, 15.98, 16.1, 16.37, 16.78, 17.3, 17.88, 18.45, 18.98, 19.43, 19.78, 20.03, 20.18, 20.25, 20.27, 20.23, 20.17, 20.07, 19.96, 19.83, 19.7, 19.56],
+      ChebyKAN:   [17.24, 16.88, 16.52, 15.87, 14.91, 14.66, 15.08, 15.84, 16.9, 18.17, 19.34, 20.19, 20.66, 20.8, 20.73, 20.53, 20.28, 20.01, 19.73, 19.47, 19.22, 18.99, 18.78, 18.58, 18.4]
+    },
+    smart_194_raw: {
+      unit: 'Drive Temperature °C (SMART 194)',
+      insight: 'Captures a flat safe thermal band (20–38°C) followed by a sharp >40°C thermal degradation knee climbing up to 31.7% risk at 55°C.',
+      x: [18.0, 19.5, 21.1, 22.6, 24.2, 25.7, 27.2, 28.8, 30.3, 31.9, 33.4, 35.0, 36.5, 38.0, 39.6, 41.1, 42.7, 44.2, 45.8, 47.3, 48.8, 50.4, 51.9, 53.5, 55.0],
+      FastKAN:    [17.06, 16.44, 16.25, 16.76, 16.94, 16.55, 16.44, 17.01, 17.59, 17.28, 16.46, 15.78, 15.43, 15.23, 14.93, 14.66, 14.82, 15.73, 17.4, 19.28, 20.79, 21.78, 22.46, 23.09, 23.76],
+      BSplineKAN: [17.57, 17.65, 17.8, 17.73, 17.7, 18.02, 18.63, 19.19, 19.35, 19.11, 18.76, 18.47, 18.28, 18.2, 18.22, 18.37, 18.68, 19.22, 20.09, 21.36, 23.06, 25.17, 27.48, 29.73, 31.72],
+      ChebyKAN:   [17.64, 17.57, 17.48, 17.35, 17.19, 17.06, 17.16, 17.77, 18.66, 18.88, 18.4, 18.1, 18.26, 18.38, 18.45, 18.72, 19.27, 20.0, 20.8, 21.61, 22.41, 23.17, 23.9, 24.6, 25.26]
+    },
+    smart_5_raw: {
+      unit: 'Reallocated Sectors Count (SMART 5)',
+      insight: 'Learns an immediate nonlinear risk jump as soon as reallocated sectors leave 0, saturating smoothly past ~30 sectors.',
+      x: [0.0, 4.2, 8.3, 12.5, 16.7, 20.8, 25.0, 29.2, 33.3, 37.5, 41.7, 45.8, 50.0, 54.2, 58.3, 62.5, 66.7, 70.8, 75.0, 79.2, 83.3, 87.5, 91.7, 95.8, 100.0],
+      FastKAN:    [15.91, 30.84, 26.65, 25.15, 27.49, 30.4, 32.44, 33.68, 34.35, 34.35, 34.35, 34.35, 34.35, 34.35, 34.35, 34.35, 34.35, 34.35, 34.35, 34.35, 34.35, 34.35, 34.35, 34.35, 34.35],
+      BSplineKAN: [18.11, 28.0, 26.26, 27.32, 31.07, 35.15, 38.4, 40.68, 42.04, 42.04, 42.04, 42.04, 42.04, 42.04, 42.04, 42.04, 42.04, 42.04, 42.04, 42.04, 42.04, 42.04, 42.04, 42.04, 42.04],
+      ChebyKAN:   [18.07, 29.88, 33.57, 35.76, 37.05, 37.84, 38.34, 38.66, 38.85, 38.85, 38.85, 38.85, 38.85, 38.85, 38.85, 38.85, 38.85, 38.85, 38.85, 38.85, 38.85, 38.85, 38.85, 38.85, 38.85]
+    },
+    smart_197_raw: {
+      unit: 'Current Pending Sectors (SMART 197)',
+      insight: 'Even 1–5 unstable pending sectors trigger a steep surge from ~16–18% baseline up to ~47–50% predicted failure risk.',
+      x: [0.0, 1.2, 2.5, 3.8, 5.0, 6.2, 7.5, 8.8, 10.0, 11.2, 12.5, 13.8, 15.0, 16.2, 17.5, 18.8, 20.0, 21.2, 22.5, 23.8, 25.0, 26.2, 27.5, 28.8, 30.0],
+      FastKAN:    [16.12, 40.12, 39.39, 41.97, 46.96, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58, 47.58],
+      BSplineKAN: [18.28, 41.21, 42.5, 45.8, 49.27, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56, 49.56],
+      ChebyKAN:   [18.45, 39.49, 41.43, 44.23, 46.9, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25, 47.25]
+    }
+  };
+  let activeSensor = 'smart_9_raw';
+  const cCanvas = document.getElementById('curveCanvas');
+  const cCtx = cCanvas.getContext('2d');
+  const cTip = document.getElementById('curveTip');
+  let curveMeta = null;
+
+  function drawCurves(hoverIdx = -1) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = cCanvas.clientWidth, h = cCanvas.clientHeight;
+    if (!w || !h) return;
+    cCanvas.width = w * dpr; cCanvas.height = h * dpr;
+    cCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cCtx.clearRect(0, 0, w, h);
+
+    const ds = CURVE_DATA[activeSensor];
+    const pad = { l: 64, r: 30, t: 28, b: 44 };
+    const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+    const allY = [...ds.FastKAN, ...ds.BSplineKAN, ...ds.ChebyKAN];
+    const minY = Math.max(0, Math.floor(Math.min(...allY) - 3));
+    const maxY = Math.ceil(Math.max(...allY) + 3);
+
+    const toX = i => pad.l + (i / (ds.x.length - 1)) * pw;
+    const toY = v => pad.t + ph - ((v - minY) / (maxY - minY)) * ph;
+
+    // Grid
+    cCtx.strokeStyle = 'rgba(148,163,184,0.12)';
+    cCtx.fillStyle = '#7c8ea6';
+    cCtx.font = '11px monospace';
+    for (let g = 0; g <= 4; g++) {
+      const val = minY + ((maxY - minY) * g) / 4;
+      const y = toY(val);
+      cCtx.beginPath(); cCtx.moveTo(pad.l, y); cCtx.lineTo(pad.l + pw, y); cCtx.stroke();
+      cCtx.fillText(`${val.toFixed(0)}%`, 16, y + 4);
+    }
+    [0, 6, 12, 18, 24].forEach(idx => {
+      const x = toX(idx);
+      cCtx.beginPath(); cCtx.moveTo(x, pad.t); cCtx.lineTo(x, pad.t + ph); cCtx.stroke();
+      cCtx.fillText(`${ds.x[idx]}`, x - 14, pad.t + ph + 18);
+    });
+    cCtx.fillStyle = '#cbd5e1';
+    cCtx.fillText(ds.unit, pad.l + pw / 2 - 90, h - 8);
+
+    // Draw 3 curves
+    const series = [
+      { key: 'BSplineKAN', color: '#a78bfa' },
+      { key: 'ChebyKAN',   color: '#fb923c' },
+      { key: 'FastKAN',    color: '#22d3ee' }
+    ];
+    series.forEach(s => {
+      cCtx.beginPath();
+      cCtx.strokeStyle = s.color;
+      cCtx.lineWidth = 3;
+      ds[s.key].forEach((val, i) => {
+        const x = toX(i), y = toY(val);
+        if (i === 0) cCtx.moveTo(x, y); else cCtx.lineTo(x, y);
+      });
+      cCtx.stroke();
+    });
+
+    if (hoverIdx >= 0 && hoverIdx < ds.x.length) {
+      const hx = toX(hoverIdx);
+      cCtx.strokeStyle = 'rgba(248,250,252,0.35)';
+      cCtx.setLineDash([4, 4]);
+      cCtx.beginPath(); cCtx.moveTo(hx, pad.t); cCtx.lineTo(hx, pad.t + ph); cCtx.stroke();
+      cCtx.setLineDash([]);
+      series.forEach(s => {
+        cCtx.beginPath();
+        cCtx.arc(hx, toY(ds[s.key][hoverIdx]), 5, 0, Math.PI * 2);
+        cCtx.fillStyle = s.color; cCtx.fill();
+      });
+    }
+    curveMeta = { pad, pw, ds };
+  }
+
+  cCanvas.addEventListener('mousemove', e => {
+    if (!curveMeta) return;
+    const rect = cCanvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const ratio = (mx - curveMeta.pad.l) / curveMeta.pw;
+    const idx = Math.max(0, Math.min(curveMeta.ds.x.length - 1, Math.round(ratio * (curveMeta.ds.x.length - 1))));
+    drawCurves(idx);
+    const ds = curveMeta.ds;
+    cTip.style.opacity = '1';
+    cTip.style.left = `${Math.min(rect.width - 195, Math.max(12, mx + 14))}px`;
+    cTip.style.top = `16px`;
+    cTip.innerHTML = `<strong>x = ${ds.x[idx]}</strong><br><span style="color:#22d3ee">FastKAN: ${ds.FastKAN[idx]}%</span><br><span style="color:#a78bfa">BSpline: ${ds.BSplineKAN[idx]}%</span><br><span style="color:#fb923c">ChebyKAN: ${ds.ChebyKAN[idx]}%</span>`;
+  });
+  cCanvas.addEventListener('mouseleave', () => { cTip.style.opacity = '0'; drawCurves(-1); });
+
+  document.getElementById('sensorTabs').addEventListener('click', e => {
+    const btn = e.target.closest('.tab-btn');
+    if (!btn) return;
+    document.querySelectorAll('#sensorTabs .tab-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    activeSensor = btn.dataset.sensor;
+    document.getElementById('sensorInsight').textContent = CURVE_DATA[activeSensor].insight;
+    drawCurves(-1);
+  });
+
+  window.addEventListener('resize', () => {
+    resizeHero();
+    if (current === 6) drawPareto();
+    if (current === 7) drawCurves();
+  });
+
+  updateNotes();
+  animateCounters(slides[0]);
+})();
+</script>
+</body>
+</html>

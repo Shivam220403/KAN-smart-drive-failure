@@ -1,0 +1,44 @@
+{
+  "selected_loss": "Focal (g=2)",
+  "tuned_xgb": {
+    "max_depth": 4,
+    "min_child_weight": 25,
+    "reg_lambda": 10.0,
+    "learning_rate": 0.04,
+    "spw": 12.0
+  },
+  "vs_FastKAN": {
+    "RawRule-Sum": {
+      "p_pr_auc": 0.3963406557771286,
+      "p_fdr_exact1": 0.4027069462835681
+    },
+    "LogReg": {
+      "p_pr_auc": 0.07334890328895706,
+      "p_fdr_exact1": 0.5476391204934942
+    },
+    "RandomForest": {
+      "p_pr_auc": 0.13829178883829593,
+      "p_fdr_exact1": 0.5778942697255574
+    },
+    "XGBoost": {
+      "p_pr_auc": 0.032464175110931345,
+      "p_fdr_exact1": 0.3392728412822094
+    },
+    "MLP-Matched": {
+      "p_pr_auc": 0.8079612066440369,
+      "p_fdr_exact1": 0.5584732755818158
+    },
+    "MLP-Large": {
+      "p_pr_auc": 0.6507364542327835,
+      "p_fdr_exact1": 0.6260033130632752
+    },
+    "BSplineKAN": {
+      "p_pr_auc": 0.15024925613860887,
+      "p_fdr_exact1": 0.6340886606517758
+    },
+    "ChebyKAN": {
+      "p_pr_auc": 0.29177587252705794,
+      "p_fdr_exact1": 0.033913374186682624
+    }
+  }
+}
